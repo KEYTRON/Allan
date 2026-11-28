@@ -95,6 +95,9 @@ func (s *Server) handleLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// Chat completions проходят через фильтр кавычек: модели оборачивают
+	// <file>-блоки в ```, сайт вырезает файлы и оставляет пустой блок кода.
+	chat := strings.HasSuffix(path, "chat/completions")
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = base.Scheme, base.Host
@@ -107,6 +110,9 @@ func (s *Server) handleLLM(w http.ResponseWriter, r *http.Request) {
 			if target.key != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+target.key)
 			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			return stripFileFences(resp, chat)
 		},
 		FlushInterval: -1, // streamed completions go out chunk by chunk
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
