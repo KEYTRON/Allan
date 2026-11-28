@@ -1,6 +1,6 @@
 # Allan roadmap
 
-Stage: 0.4.13
+Stage: 0.4.14
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -53,6 +53,7 @@ Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the fi
 - [x] 0.4.11: NVIDIA, Mistral, Gemini, Perplexity and Liquid AI providers; embeddings, rerankers and safety classifiers are kept out of `/model`; golang.org/x/crypto 0.59.0
 - [x] 0.4.12: MCP client (`allan mcp`, `/mcp`, on-demand `load_tools`); voice in the TUI: hold Space to dictate, Ctrl+G, spoken replies, a spectrum dock, STT/TTS through KEYTRON BYOK, own PCs and local engines with automatic fallback; speech language from the system locale (no voice input in Termux)
 - [x] 0.4.13: `/mcp` panel (toggle, reconnect, load mode, remove — one server at a time, no restart); `/think` reasoning effort per model (OpenRouter, OpenAI-compatible, Anthropic) with a silent retry when unsupported; reasoning shown above replies
+- [x] 0.4.14: `allan serve` drops the code fences models put around `<file>` blocks in `/v1/llm/<provider>/chat/completions` (streamed and plain JSON), so the site stops leaving an empty code block after cutting the file into an attachment; ordinary code blocks are left alone
 - [ ] Per-user API keys on the worker, so a site user can bring their own model access
 
 ## Quality and releases

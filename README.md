@@ -385,7 +385,7 @@ cp deploy/allan-serve.desktop ~/.config/autostart/
 | `POST /v1/model` | `{"provider","model"}` — смена модели, как `/model` в TUI |
 | `GET /v1/skills` | навыки Skill Engine |
 | `GET /v1/llm` | модели этой машины для сайта: локальные провайдеры (Ollama, llama.cpp, LM Studio) и свои OpenAI-совместимые адреса |
-| `* /v1/llm/<провайдер>/…` | прокси к OpenAI API этого провайдера с ключом с этой машины (публичные облака и сам сайт не проксируются) |
+| `* /v1/llm/<провайдер>/…` | прокси к OpenAI API этого провайдера с ключом с этой машины (публичные облака и сам сайт не проксируются); кавычки, в которые модель заворачивает `<file>`-блоки, снимаются на лету |
 | `GET /v1/audio` | движки речи этой машины: распознавание (`stt`) и синтез (`tts`) с голосами |
 | `POST /v1/audio/transcriptions` | `{"model","language","input_audio":{"data","format"}}` → `{"text"}` (формат JSON-API OpenRouter) |
 | `POST /v1/audio/speech` | `{"model","input","voice","language","response_format"}` → байты аудио |
