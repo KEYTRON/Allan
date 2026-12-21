@@ -22,6 +22,13 @@
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd даёт PATH /usr/bin:/bin:/usr/sbin:/sbin, и Homebrew в нём нет:
+             без этого ffmpeg и whisper-* выглядят отсутствующими -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
     <key>KeepAlive</key>
     <true/>
     <key>ThrottleInterval</key>

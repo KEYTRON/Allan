@@ -78,7 +78,7 @@ func audioEngines(cfg *config.Config) []audioEngine {
 	}
 	home, _ := os.UserHomeDir()
 	// faster-whisper через whisper-ctranslate2 (ставит allan audio setup): в разы быстрее openai-whisper
-	if bin, err := exec.LookPath("whisper-ctranslate2"); err == nil {
+	if bin := findBin("whisper-ctranslate2", binDirs()...); bin != "" {
 		for _, size := range []string{"small", "medium", "large-v3-turbo"} {
 			add(audioEngine{Name: "faster-whisper-" + size, Kind: "stt", Engine: "command", command: []string{
 				bin, "{input}", "--model", size, "--language", "{lang}", "--output_dir", "{outdir}",
@@ -90,7 +90,7 @@ func audioEngines(cfg *config.Config) []audioEngine {
 		add(audioEngine{Name: "faster-whisper-local", Kind: "stt", Engine: "command", wav: true, command: []string{
 			py, script, "once", "{input}", modelDir, "{lang}"}})
 	}
-	if bin, err := exec.LookPath("whisper"); err == nil {
+	if bin := findBin("whisper", binDirs()...); bin != "" {
 		sizes := []string{"small"}
 		// models already downloaded run without a first-time download
 		if pts, _ := filepath.Glob(filepath.Join(home, ".cache", "whisper", "*.pt")); len(pts) > 0 {
@@ -104,9 +104,14 @@ func audioEngines(cfg *config.Config) []audioEngine {
 				"--output_format", "txt", "--output_dir", "{outdir}", "--verbose", "False"}})
 		}
 	}
-	for _, m := range ollamaModels() {
-		if strings.Contains(strings.ToLower(m), "asr") {
-			add(audioEngine{Name: "ollama/" + m, Kind: "stt", Engine: "ollama-asr", model: m})
+	// ollama-asr режет запись на 55-секундные куски через ffmpeg: без него
+	// движок не работает, а показывать в каталоге нерабочую модель хуже, чем
+	// не показывать её вовсе
+	if findBin("ffmpeg", binDirs()...) != "" {
+		for _, m := range ollamaModels() {
+			if strings.Contains(strings.ToLower(m), "asr") {
+				add(audioEngine{Name: "ollama/" + m, Kind: "stt", Engine: "ollama-asr", model: m})
+			}
 		}
 	}
 	if app := AppleDictationApp(); app != "" {
@@ -211,6 +216,15 @@ func sayVoices() []string {
 		}
 	}
 	return append(ru, rest...)
+}
+
+// binDirs — где ещё искать утилиты, кроме PATH: launchd и systemd запускают
+// `allan serve` с урезанным PATH, и Homebrew (/opt/homebrew/bin) вместе с
+// /usr/local/bin в него не попадают, из-за чего установленный ffmpeg
+// выглядит отсутствующим.
+func binDirs() []string {
+	home, _ := os.UserHomeDir()
+	return []string{"/opt/homebrew/bin", "/usr/local/bin", filepath.Join(home, ".local", "bin"), filepath.Join(home, "bin")}
 }
 
 func findBin(name string, extra ...string) string {
@@ -515,9 +529,9 @@ func newestAudio(dir string) string {
 }
 
 func ffmpeg(ctx context.Context, in, out string, args ...string) (string, error) {
-	bin, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return "", fmt.Errorf("нужен ffmpeg")
+	bin := findBin("ffmpeg", binDirs()...)
+	if bin == "" {
+		return "", fmt.Errorf("нужен ffmpeg: его нет ни в PATH, ни в /opt/homebrew/bin, /usr/local/bin (macOS: brew install ffmpeg, Debian: apt install ffmpeg)")
 	}
 	full := append([]string{"-y", "-loglevel", "error", "-i", in}, args...)
 	full = append(full, out)
