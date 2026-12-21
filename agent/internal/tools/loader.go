@@ -86,6 +86,30 @@ func loaderDef(deferred []Tool) backend.ToolDef {
 	}
 }
 
+// splitToolRef разбирает «сервер.инструмент», «сервер/инструмент», «сервер:инструмент»
+// и «mcp__сервер__инструмент» — модели пишут имена по-разному.
+func splitToolRef(s string) (server, tool string) {
+	s = strings.TrimPrefix(s, "mcp__")
+	for _, sep := range []string{"__", ".", "/", ":"} {
+		if i := strings.LastIndex(s, sep); i > 0 && i+len(sep) < len(s) {
+			return s[:i], s[i+len(sep):]
+		}
+	}
+	return "", s
+}
+
+func sameServer(group, server string) bool {
+	norm := func(x string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '-' || r == '.' || r == ' ' {
+				return '_'
+			}
+			return r
+		}, strings.ToLower(x))
+	}
+	return norm(group) == norm(server)
+}
+
 func (r *Registry) runLoader(params map[string]any) (string, error) {
 	deferred := r.Deferred()
 	var picked []Tool
@@ -104,9 +128,11 @@ func (r *Registry) runLoader(params map[string]any) (string, error) {
 				continue
 			}
 			hit := false
+			server, tool := splitToolRef(want)
 			for _, t := range deferred {
 				g, _ := groupOf(t)
-				if t.Name() == want || shortName(t) == want || strings.EqualFold(g, want) {
+				if t.Name() == want || shortName(t) == want || strings.EqualFold(g, want) ||
+					(server != "" && strings.EqualFold(shortName(t), tool) && sameServer(g, server)) {
 					add(t)
 					hit = true
 				}

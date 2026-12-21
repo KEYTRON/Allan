@@ -786,6 +786,7 @@ add("Размышления · %s/%s", "Reasoning · %s/%s", "Überlegungen · %
 add("Размышления для %s: как решит провайдер", "Reasoning for %s: provider default", "Überlegungen für %s: Standard des Anbieters")
 add("Размышления для %s: %s — но этот провайдер уровень не принимает", "Reasoning for %s: %s — but this provider does not take a level", "Überlegungen für %s: %s — aber dieser Anbieter nimmt keine Stufe an")
 add("Размышления для %s: %s. Если модель не умеет уровни, Allan молча отправит запрос без него", "Reasoning for %s: %s. If the model has no levels, Allan quietly sends the request without it", "Überlegungen für %s: %s. Kennt das Modell keine Stufen, sendet Allan die Anfrage still ohne")
+add("Модель не ответила за 5 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model", "The model did not answer within 5 minutes. Large free models (e.g. on NVIDIA) sometimes queue longer — retry or switch models: /model", "Das Modell hat nicht innerhalb von 5 Minuten geantwortet. Große kostenlose Modelle (z. B. bei NVIDIA) stehen manchmal länger in der Warteschlange — erneut versuchen oder Modell wechseln: /model")
 
 def main():
     files = sorted(glob.glob("internal/tui/*.go")) + sorted(glob.glob("cmd/allan/*.go"))

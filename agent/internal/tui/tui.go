@@ -1642,6 +1642,9 @@ var apiErrMessage = regexp.MustCompile(`"message"\s*:\s*"((?:[^"\\]|\\.)*)"`)
 // humanError cuts the JSON envelope out of provider errors:
 // `backend ollama error 402: {"error":{"message":"..."}}` → `ollama 402: ...`.
 func humanError(text string) string {
+	if strings.Contains(text, "Client.Timeout exceeded") || strings.Contains(text, "context deadline exceeded") {
+		return i18n.S("Модель не ответила за 5 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model")
+	}
 	sub := apiErrMessage.FindStringSubmatch(text)
 	if sub == nil {
 		return text
