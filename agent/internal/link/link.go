@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/keytron/allan/agent/internal/i18n"
 	"io"
 	"net/http"
 	"os"
@@ -196,41 +197,35 @@ func Exchange(ctx context.Context, base, code string, meta Meta) (*State, string
 
 // Instructions is the text shown when pairing is needed.
 func Instructions(base string) string {
-	return fmt.Sprintf(`Связать эту машину с KEYTRON Prime
-
-  1. Откройте в браузере:  %s/pair
-  2. Войдите на сайт (или зарегистрируйтесь)
-  3. Нажмите «Выдать код» и скопируйте код
-  4. Вставьте его сюда: /connect <код>
-
-`, strings.TrimRight(base, "/"))
+	return i18n.F("Связать эту машину с KEYTRON Prime\n\n  1. Откройте в браузере:  %s/pair\n  2. Войдите на сайт (или зарегистрируйтесь)\n  3. Нажмите «Выдать код» и скопируйте код\n  4. Вставьте его сюда: /connect <код>\n\n",
+		strings.TrimRight(base, "/"))
 }
 
 // Summary is the human-readable pairing status.
 func Summary(st *State, token string) string {
 	if st == nil {
-		return "Машина не связана с KEYTRON Prime."
+		return i18n.S("Машина не связана с KEYTRON Prime.")
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "сервер     %s\n", st.Server)
+	fmt.Fprint(&sb, i18n.F("сервер     %s\n", st.Server))
 	if st.Name != "" {
-		fmt.Fprintf(&sb, "имя        %s\n", st.Name)
+		fmt.Fprint(&sb, i18n.F("имя        %s\n", st.Name))
 	}
 	if st.WorkerID != "" {
-		fmt.Fprintf(&sb, "worker id  %s\n", st.WorkerID)
+		fmt.Fprint(&sb, i18n.F("worker id  %s\n", st.WorkerID))
 	}
 	if st.Host != "" {
-		fmt.Fprintf(&sb, "хост       %s\n", st.Host)
+		fmt.Fprint(&sb, i18n.F("хост       %s\n", st.Host))
 	}
 	if st.PairedAt.IsZero() {
-		sb.WriteString("привязан   неизвестно когда\n")
+		sb.WriteString(i18n.S("привязан   неизвестно когда\n"))
 	} else {
-		fmt.Fprintf(&sb, "привязан   %s\n", st.PairedAt.Format("2006-01-02 15:04"))
+		fmt.Fprint(&sb, i18n.F("привязан   %s\n", st.PairedAt.Format("2006-01-02 15:04")))
 	}
 	if token == "" {
-		sb.WriteString("токен      ОТСУТСТВУЕТ — пройдите allan connect заново\n")
+		sb.WriteString(i18n.S("токен      ОТСУТСТВУЕТ — пройдите allan connect заново\n"))
 	} else {
-		fmt.Fprintf(&sb, "токен      %s\n", MaskToken(token))
+		fmt.Fprint(&sb, i18n.F("токен      %s\n", MaskToken(token)))
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }

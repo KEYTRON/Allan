@@ -85,12 +85,26 @@ func runServe(args []string) int {
 		return 1
 	}
 	addr := *flListen
-	if *flPublic && strings.HasPrefix(addr, "127.0.0.1") {
-		addr = ":" + strings.TrimPrefix(addr, "127.0.0.1:")
+	if *flPublic {
+		if host, port, err := net.SplitHostPort(addr); err == nil {
+			if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+				addr = ":" + port
+			}
+		} else if addr == "127.0.0.1" || addr == "localhost" {
+			addr = ":8790"
+		}
+	}
+
+	// Bind the listener up front so a busy port fails fast and without a TOCTOU gap.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprint(os.Stderr, i18n.F("не удалось занять %s: %v\n", addr, err))
+		return 1
 	}
 
 	srv, err := serve.New(serve.Options{
 		Addr:     addr,
+		Listener: ln,
 		Token:    token,
 		Version:  version,
 		MaxTurns: *flMax,
@@ -102,20 +116,13 @@ func runServe(args []string) int {
 		},
 	})
 	if err != nil {
+		_ = ln.Close()
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	// Fail fast on a busy port instead of dying later inside ListenAndServe.
-	probe, err := net.Listen("tcp", addr)
-	if err != nil {
-		fmt.Fprint(os.Stderr, i18n.F("не удалось занять %s: %v\n", addr, err))
-		return 1
-	}
-	_ = probe.Close()
 
 	fmt.Print(i18n.F("◆ allan serve %s слушает %s\n", version, addr))
 	fmt.Print(i18n.F("  токен      %s (%s)\n", maskToken(token), tokenSource(*flToken)))
@@ -182,17 +189,17 @@ func resolveWorkerToken(flagToken string) (string, error) {
 	if _, token, err := link.Load(); err == nil && token != "" {
 		return token, nil
 	}
-	return "", fmt.Errorf("нет токена воркера")
+	return "", fmt.Errorf("%s", i18n.S("нет токена воркера"))
 }
 
 func tokenSource(flagToken string) string {
 	switch {
 	case strings.TrimSpace(flagToken) != "":
-		return "из --token"
+		return i18n.S("из --token")
 	case strings.TrimSpace(os.Getenv("ALLAN_WORKER_TOKEN")) != "":
-		return "из ALLAN_WORKER_TOKEN"
+		return i18n.S("из ALLAN_WORKER_TOKEN")
 	default:
-		return "из allan connect"
+		return i18n.S("из allan connect")
 	}
 }
 

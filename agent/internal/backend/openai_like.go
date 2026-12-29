@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,6 +21,8 @@ type OpenAILike struct {
 	// noEffort — провайдер его отверг, больше не шлём.
 	effort   string
 	noEffort bool
+	// noStreamOpts — сервер отверг stream_options, просим usage без него.
+	noStreamOpts bool
 }
 
 func (o *OpenAILike) SetEffort(level string) { o.effort, o.noEffort = level, false }
@@ -62,7 +63,8 @@ func NewOpenAILike(name, baseURL, apiKey, model string) *OpenAILike {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  apiKey,
 		model:   model,
-		client:  &http.Client{Timeout: 5 * time.Minute},
+		// стрим идёт всё время, пока модель пишет: лимит общий на весь ответ
+		client: &http.Client{Timeout: 15 * time.Minute},
 	}
 }
 
@@ -80,6 +82,9 @@ type oaiMessage struct {
 }
 
 type oaiToolCall struct {
+	// Index — позиция вызова в потоке: фрагменты одного вызова приходят
+	// с одинаковым index, id и name есть только у первого.
+	Index    int         `json:"index"`
 	ID       string      `json:"id"`
 	Type     string      `json:"type"`
 	Function oaiFuncCall `json:"function"`
@@ -106,6 +111,8 @@ type oaiRequest struct {
 	Messages []oaiMessage `json:"messages"`
 	Tools    []oaiTool    `json:"tools,omitempty"`
 	Stream   bool         `json:"stream,omitempty"`
+	// StreamOptions — просить usage в последнем чанке потока.
+	StreamOptions map[string]any `json:"stream_options,omitempty"`
 	// уровень размышлений: см. applyEffort
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 	Reasoning       map[string]any `json:"reasoning,omitempty"`
@@ -140,6 +147,11 @@ func toOAIMessages(messages []Message) []oaiMessage {
 		}
 		for _, tc := range m.ToolCalls {
 			args, _ := json.Marshal(tc.Arguments)
+			if tc.Arguments == nil {
+				// вызов с неразобранными аргументами остаётся в истории: API
+				// ждёт объект, а не null
+				args = []byte("{}")
+			}
 			om.ToolCalls = append(om.ToolCalls, oaiToolCall{
 				ID:   tc.ID,
 				Type: "function",
@@ -178,6 +190,7 @@ func (o *OpenAILike) authHeaders(req *http.Request) {
 
 func (o *OpenAILike) Chat(ctx context.Context, messages []Message, tools []ToolDef) (*Response, error) {
 	var data []byte
+	status := http.StatusOK
 	for {
 		body := oaiRequest{
 			Model:    o.model,
@@ -198,14 +211,15 @@ func (o *OpenAILike) Chat(ctx context.Context, messages []Message, tools []ToolD
 		if err != nil {
 			return nil, err
 		}
-		data, _ = io.ReadAll(resp.Body)
+		status = resp.StatusCode
+		data, _ = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if resp.StatusCode >= 400 {
 			if (body.ReasoningEffort != "" || body.Reasoning != nil) && effortRejected(resp.StatusCode, data) {
 				o.noEffort = true // модель не умеет уровень размышлений — повторяем без него
 				continue
 			}
-			return nil, fmt.Errorf("backend %s error %d: %s", o.name, resp.StatusCode, string(data))
+			return nil, APIError(o.name, resp.StatusCode, data)
 		}
 		break
 	}
@@ -214,6 +228,13 @@ func (o *OpenAILike) Chat(ctx context.Context, messages []Message, tools []ToolD
 		return nil, fmt.Errorf("decode response: %w (body: %s)", err, string(data))
 	}
 	if len(or.Choices) == 0 {
+		// некоторые шлюзы отвечают 200 с объектом ошибки вместо choices
+		var env struct {
+			Error oaiError `json:"error"`
+		}
+		if json.Unmarshal(data, &env) == nil && env.Error.Message != "" {
+			return nil, APIError(o.name, status, data)
+		}
 		return &Response{}, nil
 	}
 	msg := or.Choices[0].Message
@@ -224,80 +245,38 @@ func (o *OpenAILike) Chat(ctx context.Context, messages []Message, tools []ToolD
 		TokensOut: or.Usage.CompletionTokens,
 	}
 	for _, tc := range msg.ToolCalls {
-		var args map[string]any
-		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
-		if args == nil {
-			args = map[string]any{}
+		args, raw := parseArguments(tc.Function.Arguments)
+		if tc.ID == "" {
+			tc.ID = fmt.Sprintf("call_%d", len(out.ToolCalls))
 		}
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
 			ID:        tc.ID,
 			Name:      tc.Function.Name,
 			Arguments: args,
+			RawArgs:   raw,
 		})
 	}
 	return out, nil
 }
 
+// Stream delivers the reply as tokens and closes the channel; see StreamChat
+// for the request itself.
 func (o *OpenAILike) Stream(ctx context.Context, messages []Message, tools []ToolDef, out chan<- Token) error {
 	defer close(out)
-	body := oaiRequest{
-		Model:    o.model,
-		Messages: toOAIMessages(messages),
-		Tools:    toOAITools(tools),
-		Stream:   true,
-	}
-	o.applyEffort(&body)
-	buf, err := json.Marshal(body)
+	_, err := o.StreamChat(ctx, messages, tools, func(d Delta) {
+		switch {
+		case d.Text != "":
+			out <- Token{Text: d.Text}
+		case d.Reasoning != "":
+			out <- Token{Reasoning: d.Reasoning}
+		}
+	})
 	if err != nil {
+		out <- Token{Err: err, Done: true}
 		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", o.baseURL+"/chat/completions", bytes.NewReader(buf))
-	if err != nil {
-		return err
-	}
-	o.authHeaders(req)
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := o.client.Do(req)
-	if err != nil {
-		out <- Token{Err: err}
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		data, _ := io.ReadAll(resp.Body)
-		err := fmt.Errorf("backend %s stream error %d: %s", o.name, resp.StatusCode, string(data))
-		out <- Token{Err: err}
-		return err
-	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		payload := strings.TrimPrefix(line, "data: ")
-		if payload == "[DONE]" {
-			out <- Token{Done: true}
-			return nil
-		}
-		var chunk oaiResponse
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			continue
-		}
-		if len(chunk.Choices) == 0 {
-			continue
-		}
-		delta := chunk.Choices[0].Delta
-		if delta.Content != "" {
-			out <- Token{Text: delta.Content}
-		}
-		if r := delta.ReasoningContent + delta.Reasoning; r != "" {
-			out <- Token{Reasoning: r}
-		}
 	}
 	out <- Token{Done: true}
-	return scanner.Err()
+	return nil
 }
 
 func (o *OpenAILike) Models(ctx context.Context) ([]string, error) {
@@ -326,7 +305,7 @@ func (o *OpenAILike) ModelInfos(ctx context.Context) ([]ModelInfo, error) {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(data))
+		return nil, APIError(o.name, resp.StatusCode, data)
 	}
 	var mr oaiModelsResp
 	if err := json.Unmarshal(data, &mr); err != nil {
@@ -357,18 +336,26 @@ func (o *OpenAILike) Health(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("backend unhealthy: %d", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return APIError(o.name, resp.StatusCode, data)
 	}
 	return nil
 }
 
-// notChatName drops models a plain /models list mixes in without a kind (NVIDIA, Gemini, Mistral):
-// embeddings, rerankers, safety classifiers and detectors cannot hold a conversation.
+// notChatName drops models a plain /models list mixes in without a kind (NVIDIA, Gemini, Mistral, Morph):
+// embeddings, rerankers, safety classifiers, detectors and task-specific merge/compact/grep models cannot hold a conversation.
 func notChatName(id string) bool {
 	id = strings.ToLower(id)
-	for _, w := range []string{"embed", "rerank", "nvclip", "safety", "nemoguard", "detector", "moderation", "tts", "transcribe", "whisper", "imagen", "veo-"} {
+	for _, w := range []string{
+		"embed", "rerank", "nvclip", "safety", "nemoguard", "detector",
+		"moderation", "tts", "transcribe", "whisper", "imagen", "veo-",
+		"morph-v3-fast", "morph-v3-large", "morph-compactor", "warp-grep",
+	} {
 		if strings.Contains(id, w) {
 			return true
 		}

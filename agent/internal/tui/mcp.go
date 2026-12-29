@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,38 @@ import (
 	"github.com/keytron/allan/agent/internal/i18n"
 	"github.com/keytron/allan/agent/internal/mcp"
 )
+
+// syncMCPFromDisk перечитывает секцию [mcp] из ~/.allan/config.toml, если файл
+// изменился на диске (например, в другом терминале вызвали `allan mcp add`),
+// и синхронизирует менеджер без перезапуска CLI.
+func (m *Model) syncMCPFromDisk(force bool) bool {
+	path, err := config.ConfigPath()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if !force && !m.mcpConfigMod.IsZero() && !info.ModTime().After(m.mcpConfigMod) {
+		return false
+	}
+	m.mcpConfigMod = info.ModTime()
+	fresh, _, err := config.Load()
+	if err != nil {
+		return false
+	}
+	if fresh.MCP == nil {
+		fresh.MCP = map[string]config.MCPServer{}
+	}
+	m.Cfg.MCP = fresh.MCP
+	if fresh.Tools.MCPAutoTokens != m.Cfg.Tools.MCPAutoTokens && m.Ag != nil && m.Ag.Tools != nil {
+		m.Cfg.Tools.MCPAutoTokens = fresh.Tools.MCPAutoTokens
+		m.Ag.Tools.AutoTokens = fresh.Tools.MCPAutoTokens
+	}
+	mcp.Shared(m.Cfg).Sync(m.Cfg)
+	return true
+}
 
 // mcpStatusText — /mcp list: какие серверы подключены, сколько весят их
 // схемы и что модель видит прямо сейчас.
@@ -63,12 +96,56 @@ func mcpIcon(s mcp.State) string {
 	return "○"
 }
 
-// handleMCPSlash: /mcp — список серверов с управлением, /mcp list — текстом.
+// handleMCPSlash: /mcp — список серверов с управлением, /mcp list — текстом,
+// /mcp reload — перечитать config.toml, /mcp add <имя> <команда|url> [--sse] — добавить на лету.
 func (m *Model) handleMCPSlash(args []string) tea.Cmd {
-	if len(args) > 0 && (args[0] == "list" || args[0] == "ls") {
-		m.appendMsg(Message{Kind: MsgSys, Text: m.mcpStatusText()})
-		return nil
+	if len(args) > 0 {
+		switch args[0] {
+		case "list", "ls":
+			m.syncMCPFromDisk(false)
+			m.openOverlay("mcp", i18n.S("MCP-серверы"), StyleMuted.Render(m.mcpStatusText()), nil)
+			return nil
+		case "reload", "sync":
+			m.syncMCPFromDisk(true)
+			m.openOverlay("mcp", i18n.S("MCP-серверы"), StyleMuted.Render(i18n.S("Конфиг MCP перечитан с диска без перезапуска.\n")+m.mcpStatusText()), nil)
+			return nil
+		case "add":
+			if len(args) < 3 {
+				m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Использование: /mcp add <имя> <команда [арг…] | url [--sse]>")})
+				return nil
+			}
+			name, target := args[1], args[2]
+			var sc config.MCPServer
+			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+				sc.URL = target
+				for _, a := range args[3:] {
+					if a == "--sse" {
+						sc.Transport = "sse"
+					}
+				}
+			} else {
+				sc.Command = target
+				sc.Args = args[3:]
+			}
+			if m.Cfg.MCP == nil {
+				m.Cfg.MCP = map[string]config.MCPServer{}
+			}
+			m.Cfg.MCP[name] = sc
+			if err := config.Save(m.Cfg); err != nil {
+				m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Не удалось сохранить конфиг: ") + err.Error()})
+				return nil
+			}
+			if path, err := config.ConfigPath(); err == nil {
+				if info, err := os.Stat(path); err == nil {
+					m.mcpConfigMod = info.ModTime()
+				}
+			}
+			mcp.Reconfigure(m.Cfg, name)
+			m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf(i18n.S("MCP %s добавлен, подключаюсь…"), name)})
+			return waitMCP(m.Cfg, name)
+		}
 	}
+	m.syncMCPFromDisk(false)
 	if len(m.Cfg.MCP) == 0 {
 		m.appendMsg(Message{Kind: MsgSys, Text: m.mcpStatusText()})
 		return nil
@@ -214,14 +291,26 @@ func (m *Model) mcpDo(name string, a mcpAction) tea.Cmd {
 			m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Не удалось сохранить конфиг: ") + err.Error()})
 			return nil
 		}
+		if path, err := config.ConfigPath(); err == nil {
+			if info, err := os.Stat(path); err == nil {
+				m.mcpConfigMod = info.ModTime()
+			}
+		}
 	}
-	mcp.Reconfigure(m.Cfg, name)
+	if a.kind == "reconnect" {
+		mcp.Reconnect(m.Cfg, name)
+	} else {
+		mcp.Reconfigure(m.Cfg, name)
+	}
 	switch {
 	case a.kind == "remove":
 		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf(i18n.S("MCP %s удалён из конфига"), name)})
 		return nil
 	case a.kind == "load" && sc.Disabled:
 		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf(i18n.S("MCP %s: загрузка %s (сервер выключен)"), name, a.arg)})
+		return nil
+	case a.kind == "load":
+		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf(i18n.S("MCP %s: режим загрузки → %s (применено на лету)"), name, a.arg)})
 		return nil
 	case sc.Disabled:
 		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf(i18n.S("MCP %s выключен, его инструменты убраны"), name)})

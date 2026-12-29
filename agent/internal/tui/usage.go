@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/keytron/allan/agent/internal/agent"
 	"github.com/keytron/allan/agent/internal/backend"
 	"github.com/keytron/allan/agent/internal/i18n"
 )
@@ -146,52 +147,111 @@ func getSiteUsage(ctx context.Context, base, key string, since time.Time) (*site
 	return &out, nil
 }
 
-// renderUsage is the /usage report: this session, then today, the month and
-// the year from KEYTRON Prime, then balances.
-func (m *Model) renderUsage(msg usageMsg) string {
-	var sb strings.Builder
-	w := func(format string, a ...any) { sb.WriteString(fmt.Sprintf(format, a...)) }
+// openUsageOverlay opens the /usage panel right away with local session &
+// context stats, then fills in KEYTRON Prime periods and provider balances
+// asynchronously without leaving messages in the chat transcript.
+func (m *Model) openUsageOverlay() tea.Cmd {
+	m.openOverlay("usage", i18n.S("Расход и контекст"), m.renderUsagePanel(nil), func() tea.Cmd {
+		if m.overlay != nil && m.overlay.id == "usage" {
+			m.overlay.body = m.renderUsagePanel(nil)
+		}
+		return m.fetchUsage()
+	})
+	return m.fetchUsage()
+}
 
-	w(i18n.S("Сессия · с %s (%s)\n"), m.startedAt.Format("15:04"), time.Since(m.startedAt).Round(time.Minute))
+// renderUsage is kept for tests and renders the full report with adaptive width.
+func (m *Model) renderUsage(msg usageMsg) string {
+	return m.renderUsagePanel(&msg)
+}
+
+func (m *Model) renderUsagePanel(msg *usageMsg) string {
+	w := m.overlayWidth()
+	nameCol := maxInt(18, minInt(38, w-36))
+	var sb strings.Builder
+
+	// 1. Current session
+	dur := time.Since(m.startedAt).Round(time.Second)
+	if dur >= time.Minute {
+		dur = dur.Round(time.Minute)
+	}
+	sb.WriteString(StyleText.Bold(true).Render(i18n.F("Сессия · с %s (%s)", m.startedAt.Format("15:04"), dur)) + "\n")
 	keys := make([]string, 0, len(m.sessionUsage))
 	turns := 0
+	maxTok := 0
 	for k, u := range m.sessionUsage {
 		keys = append(keys, k)
 		turns += u.Turns
+		if tot := u.TokensIn + u.TokensOut; tot > maxTok {
+			maxTok = tot
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := m.sessionUsage[keys[i]], m.sessionUsage[keys[j]]
 		return a.TokensIn+a.TokensOut > b.TokensIn+b.TokensOut
 	})
-	w(i18n.S("  ходов %d · токены %s → %s · инструменты %d\n"), turns, humanTokens(m.Ag.Stats.TokensIn), humanTokens(m.Ag.Stats.TokensOut), m.Ag.Stats.ToolCalls)
+	sb.WriteString("  " + StyleMuted.Render(i18n.F("ходов %d · токены %s → %s · инструменты %d",
+		turns, humanTokens(m.Ag.Stats.TokensIn), humanTokens(m.Ag.Stats.TokensOut), m.Ag.Stats.ToolCalls)) + "\n")
 	for _, k := range keys {
 		u := m.sessionUsage[k]
-		w("  %-50s %3d · %s → %s\n", truncate(k, 50), u.Turns, humanTokens(u.TokensIn), humanTokens(u.TokensOut))
+		bar := ""
+		if maxTok > 0 && w >= 68 {
+			bar = " " + overlayBar(float64(u.TokensIn+u.TokensOut)/float64(maxTok), 8)
+		}
+		sb.WriteString(fmt.Sprintf("  %s%s  %s\n",
+			StyleText.Render(padRight(truncate(k, nameCol), nameCol)),
+			bar,
+			StyleDim.Render(fmt.Sprintf("%d · %s → %s", u.Turns, humanTokens(u.TokensIn), humanTokens(u.TokensOut))),
+		))
 	}
 
+	// 2. Context window & /compact readiness
+	histMsgs := len(m.Ag.History)
+	histToks := agent.EstimateHistoryTokens(m.Ag.History)
+	sb.WriteString("\n" + StyleText.Bold(true).Render(i18n.S("Контекст диалога")) + "\n")
+	ctxLine := i18n.F("  сообщений в истории: %d · оценка: ~%s ток.", histMsgs, humanTokens(histToks))
+	if histMsgs > 2 {
+		ctxLine += "  " + StyleOK.Render(i18n.S("· /compact готов"))
+	} else {
+		ctxLine += "  " + StyleDim.Render(i18n.S("· для /compact нужно от 3 сообщений"))
+	}
+	sb.WriteString(StyleMuted.Render(ctxLine) + "\n")
+
+	// Still loading remote stats?
+	if msg == nil {
+		sb.WriteString("\n" + StyleDim.Render(i18n.S("◌ Загружаю статистику KEYTRON Prime и балансы провайдеров…")))
+		return sb.String()
+	}
+
+	// 3. KEYTRON Prime periods
+	sb.WriteString("\n" + StyleText.Bold(true).Render("KEYTRON Prime") + "\n")
 	switch {
 	case msg.site != nil:
 		if s, ok := msg.site.Periods["session"]; ok && s.Totals.Requests > 0 {
-			w(i18n.S("  через KEYTRON: %s\n"), usageLine(s.Totals))
+			sb.WriteString("  " + StyleMuted.Render(i18n.F("эта сессия: %s", usageLine(s.Totals))) + "\n")
 		}
-		sb.WriteString("\n")
 		for _, p := range [][2]string{{"today", "Сегодня"}, {"month", "Этот месяц"}, {"year", "Этот год"}} {
 			r := msg.site.Periods[p[0]]
-			w("%-12s %s\n", i18n.S(p[1]), usageLine(r.Totals))
-			if p[0] == "month" {
+			label := padRight(i18n.S(p[1]), 13)
+			sb.WriteString("  " + StyleKey.Render(label) + " " + StyleText.Render(usageLine(r.Totals)) + "\n")
+			if p[0] == "month" && len(r.ByModel) > 0 {
 				for _, row := range r.ByModel[:minInt(5, len(r.ByModel))] {
-					w("  %-50s %s\n", truncate(row.Model, 50), usageLine(row))
+					sb.WriteString("    " + StyleMuted.Render(padRight(truncate(row.Model, nameCol), nameCol)) + "  " + StyleDim.Render(usageLine(row)) + "\n")
 				}
 			}
 		}
 	case msg.siteErr != nil:
-		w(i18n.S("\nKEYTRON Prime не ответил: %v\n"), msg.siteErr)
+		sb.WriteString("  " + StyleWarn.Render(i18n.F("не ответил: %v", msg.siteErr)) + "\n")
 	default:
-		w(i18n.S("\nДень, месяц и год считает KEYTRON Prime, а эта машина к нему не подключена: %s\n"), m.keytronStatus())
+		sb.WriteString("  " + StyleDim.Render(i18n.F("не подключено (%s)", m.keytronStatus())) + "\n")
 	}
 
-	sb.WriteString(i18n.S("\nБалансы\n"))
+	// 4. Balances
+	sb.WriteString("\n" + StyleText.Bold(true).Render(i18n.S("Балансы")) + "\n")
+	balCol := maxInt(16, minInt(28, w-26))
+	anyBal := false
 	if msg.site != nil {
+		anyBal = true
 		b := msg.site.Balance
 		site := fmt.Sprintf("$%.2f", b.Site.AvailableUSD)
 		if b.Site.Unlimited {
@@ -200,23 +260,31 @@ func (m *Model) renderUsage(msg usageMsg) string {
 		if b.Site.Plan != nil {
 			site += " · " + *b.Site.Plan
 		}
-		w("  %-30s %s\n", "KEYTRON Prime", site)
+		sb.WriteString("  " + StyleText.Render(padRight("KEYTRON Prime", balCol)) + "  " + StyleOK.Render(site) + "\n")
 		for _, p := range b.Providers {
 			line := money(p.Amount, p.Currency)
 			if p.Note != "" {
 				line += " · " + p.Note
 			}
+			valStyle := StyleText
 			if p.Available != nil && !*p.Available {
 				line += " · " + i18n.S("нет средств")
+				valStyle = StyleError
 			}
-			w("  %-30s %s\n", "BYOK "+p.Name, line)
+			title := "BYOK " + p.Name
+			if p.Name == "" {
+				title = "BYOK " + providerTitle(p.Slug)
+			}
+			sb.WriteString("  " + StyleMuted.Render(padRight(truncate(title, balCol), balCol)) + "  " + valStyle.Render(line) + "\n")
 		}
 	}
 	for _, d := range msg.balances {
 		var line string
+		valStyle := StyleOK
 		switch {
 		case d.err != nil:
 			line = i18n.S("не ответил: ") + d.err.Error()
+			valStyle = StyleWarn
 		case d.balance == nil:
 			continue
 		default:
@@ -225,9 +293,14 @@ func (m *Model) renderUsage(msg usageMsg) string {
 				line += " · " + i18n.S(d.balance.Note)
 			}
 		}
-		w("  %-30s %s\n", d.provider+i18n.S(" (ключ Allan)"), line)
+		anyBal = true
+		label := providerTitle(d.provider) + i18n.S(" (ключ Allan)")
+		sb.WriteString("  " + StyleMuted.Render(padRight(truncate(label, balCol), balCol)) + "  " + valStyle.Render(line) + "\n")
 	}
-	sb.WriteString(i18n.S("  остаток сообщают DeepSeek, OpenRouter и ElevenLabs; у остальных — только в их кабинетах"))
+	if !anyBal {
+		sb.WriteString("  " + StyleDim.Render(i18n.S("балансы не найдены")) + "\n")
+	}
+	sb.WriteString("\n" + StyleDim.Render(wrap(i18n.S("Остаток сообщают DeepSeek, OpenRouter и ElevenLabs; у остальных — только в их кабинетах."), w)))
 	return sb.String()
 }
 

@@ -7,27 +7,29 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 // ErrNoSession means there is nothing to resume yet.
-var ErrNoSession = errors.New("нет завершённых сессий")
+var ErrNoSession = errors.New("нет сохранённых сессий")
 
 type Memory struct {
 	db *sql.DB
 }
 
 type Session struct {
-	ID        string
-	StartedAt time.Time
-	EndedAt   *time.Time
-	Backend   string
-	Model     string
-	ToolCalls int
-	TokensIn  int
-	TokensOut int
+	ID           string
+	StartedAt    time.Time
+	EndedAt      *time.Time
+	Backend      string
+	Model        string
+	ToolCalls    int
+	TokensIn     int
+	TokensOut    int
+	MessageCount int
 }
 
 type ConvMessage struct {
@@ -38,6 +40,13 @@ type ConvMessage struct {
 	Timestamp time.Time
 }
 
+type Fact struct {
+	ID        int64
+	SessionID string
+	Content   string
+	CreatedAt time.Time
+}
+
 func Open(dbPath string) (*Memory, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
@@ -46,11 +55,23 @@ func Open(dbPath string) (*Memory, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Single connection + WAL + busy_timeout prevents SQLITE_BUSY when
+	// multiple goroutines or `allan` + `allan serve` touch memory.db at once.
+	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, err
+	}
+	for _, pragma := range []string{
+		`PRAGMA busy_timeout = 5000`,
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA synchronous = NORMAL`,
+	} {
+		_, _ = db.Exec(pragma)
 	}
 	m := &Memory{db: db}
 	if err := m.migrate(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	return m, nil
@@ -115,7 +136,16 @@ func (m *Memory) StartSession(ctx context.Context, s *Session) error {
 	return err
 }
 
-// ReopenSession continues a finished session under its own id, so a resumed
+// DeleteSessionIfEmpty removes a newly started session that has no messages yet
+// (for example right before switching to a resumed session).
+func (m *Memory) DeleteSessionIfEmpty(ctx context.Context, id string) error {
+	_, err := m.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE id = ? AND NOT EXISTS (SELECT 1 FROM conversations WHERE session_id = ?)`,
+		id, id)
+	return err
+}
+
+// ReopenSession continues a session under its own id, so a resumed
 // conversation appends to the same history instead of forking a new one.
 func (m *Memory) ReopenSession(ctx context.Context, id string, at time.Time, backend, model string) error {
 	_, err := m.db.ExecContext(ctx,
@@ -124,22 +154,65 @@ func (m *Memory) ReopenSession(ctx context.Context, id string, at time.Time, bac
 	return err
 }
 
-// LastSessionID returns the most recently finished session.
+// LastSessionID returns the most recent session that has at least one saved
+// message (including sessions interrupted by a crash/SIGKILL where ended_at is NULL).
 func (m *Memory) LastSessionID(ctx context.Context) (string, error) {
 	var id string
-	err := m.db.QueryRowContext(ctx,
-		`SELECT id FROM sessions WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1`).Scan(&id)
+	err := m.db.QueryRowContext(ctx, `
+		SELECT s.id
+		FROM sessions s
+		WHERE EXISTS (SELECT 1 FROM conversations c WHERE c.session_id = s.id)
+		ORDER BY (SELECT MAX(c.id) FROM conversations c WHERE c.session_id = s.id) DESC, s.started_at DESC
+		LIMIT 1`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNoSession
 	}
 	return id, err
 }
 
-// SessionIDs lists finished sessions, newest first, for `/resume` without arguments.
+// ResolveSessionID resolves a full session id or a unique id prefix (e.g. first 8 chars).
+func (m *Memory) ResolveSessionID(ctx context.Context, idOrPrefix string) (string, error) {
+	idOrPrefix = strings.TrimSpace(idOrPrefix)
+	if idOrPrefix == "" {
+		return "", ErrNoSession
+	}
+	var exact string
+	err := m.db.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id = ?`, idOrPrefix).Scan(&exact)
+	if err == nil {
+		return exact, nil
+	}
+	rows, err := m.db.QueryContext(ctx, `SELECT id FROM sessions WHERE id LIKE ? ORDER BY started_at DESC LIMIT 2`, idOrPrefix+"%")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var matches []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			matches = append(matches, id)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("сессия не найдена: %s", idOrPrefix)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("префикс %s подходит к нескольким сессиям, укажите длиннее", idOrPrefix)
+	}
+}
+
+// SessionIDs lists recent non-empty sessions (newest activity first), including
+// sessions that were not cleanly closed.
 func (m *Memory) SessionIDs(ctx context.Context, n int) ([]Session, error) {
-	rows, err := m.db.QueryContext(ctx,
-		`SELECT id, started_at, ended_at, backend, model, tool_calls, tokens_in, tokens_out
-		 FROM sessions WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT ?`, n)
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT s.id, s.started_at, s.ended_at, s.backend, s.model, s.tool_calls, s.tokens_in, s.tokens_out,
+		       (SELECT COUNT(*) FROM conversations c WHERE c.session_id = s.id) AS msg_count
+		FROM sessions s
+		WHERE EXISTS (SELECT 1 FROM conversations c WHERE c.session_id = s.id)
+		ORDER BY (SELECT MAX(c.id) FROM conversations c WHERE c.session_id = s.id) DESC, s.started_at DESC
+		LIMIT ?`, n)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +221,7 @@ func (m *Memory) SessionIDs(ctx context.Context, n int) ([]Session, error) {
 	for rows.Next() {
 		var s Session
 		if err := rows.Scan(&s.ID, &s.StartedAt, &s.EndedAt, &s.Backend, &s.Model,
-			&s.ToolCalls, &s.TokensIn, &s.TokensOut); err != nil {
+			&s.ToolCalls, &s.TokensIn, &s.TokensOut, &s.MessageCount); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -209,6 +282,10 @@ func (m *Memory) SessionMessages(ctx context.Context, sessionID string, n int) (
 }
 
 func (m *Memory) AddFact(ctx context.Context, sessionID, content string) error {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return errors.New("пустой факт")
+	}
 	res, err := m.db.ExecContext(ctx,
 		`INSERT INTO facts (session_id, content, created_at) VALUES (?, ?, ?)`,
 		sessionID, content, time.Now())
@@ -221,15 +298,72 @@ func (m *Memory) AddFact(ctx context.Context, sessionID, content string) error {
 	return err
 }
 
-func (m *Memory) SearchFacts(ctx context.Context, query string, limit int) ([]string, error) {
+// ListFacts returns the newest stored facts.
+func (m *Memory) ListFacts(ctx context.Context, limit int) ([]Fact, error) {
+	if limit <= 0 {
+		limit = 20
+	}
 	rows, err := m.db.QueryContext(ctx,
-		`SELECT content FROM facts_fts WHERE facts_fts MATCH ? LIMIT ?`,
-		query, limit)
+		`SELECT id, session_id, content, created_at FROM facts ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
-		// FTS may fail on bad queries; fallback to LIKE
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Fact
+	for rows.Next() {
+		var f Fact
+		if err := rows.Scan(&f.ID, &f.SessionID, &f.Content, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// DeleteFact removes a fact from both facts and its FTS5 index.
+func (m *Memory) DeleteFact(ctx context.Context, id int64) error {
+	var content string
+	if err := m.db.QueryRowContext(ctx, `SELECT content FROM facts WHERE id = ?`, id).Scan(&content); err != nil {
+		return err
+	}
+	_, _ = m.db.ExecContext(ctx, `INSERT INTO facts_fts(facts_fts, rowid, content) VALUES('delete', ?, ?)`, id, content)
+	_, err := m.db.ExecContext(ctx, `DELETE FROM facts WHERE id = ?`, id)
+	return err
+}
+
+// ftsQuery turns arbitrary user text into a safe FTS5 OR query over tokens.
+func ftsQuery(raw string) string {
+	fields := strings.Fields(raw)
+	terms := make([]string, 0, len(fields))
+	for _, w := range fields {
+		w = strings.Trim(w, `"'.,:;!?()[]{}<>/*+-`)
+		if len([]rune(w)) < 2 {
+			continue
+		}
+		w = strings.ReplaceAll(w, `"`, `""`)
+		terms = append(terms, `"`+w+`"`)
+		if len(terms) >= 8 {
+			break
+		}
+	}
+	return strings.Join(terms, " OR ")
+}
+
+func (m *Memory) SearchFacts(ctx context.Context, query string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	var rows *sql.Rows
+	var err error
+	if q := ftsQuery(query); q != "" {
 		rows, err = m.db.QueryContext(ctx,
-			`SELECT content FROM facts WHERE content LIKE ? LIMIT ?`,
-			"%"+query+"%", limit)
+			`SELECT content FROM facts_fts WHERE facts_fts MATCH ? ORDER BY bm25(facts_fts) LIMIT ?`,
+			q, limit)
+	}
+	if rows == nil || err != nil {
+		rows, err = m.db.QueryContext(ctx,
+			`SELECT content FROM facts WHERE content LIKE ? ORDER BY id DESC LIMIT ?`,
+			"%"+strings.TrimSpace(query)+"%", limit)
 		if err != nil {
 			return nil, err
 		}
@@ -243,5 +377,19 @@ func (m *Memory) SearchFacts(ctx context.Context, query string, limit int) ([]st
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, rows.Err()
+}
+
+// FactCount returns total stored facts (for /memory status).
+func (m *Memory) FactCount(ctx context.Context) int {
+	var n int
+	_ = m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM facts`).Scan(&n)
+	return n
+}
+
+// SessionCount returns total non-empty sessions (for /memory status).
+func (m *Memory) SessionCount(ctx context.Context) int {
+	var n int
+	_ = m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions s WHERE EXISTS (SELECT 1 FROM conversations c WHERE c.session_id = s.id)`).Scan(&n)
+	return n
 }

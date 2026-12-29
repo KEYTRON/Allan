@@ -1,6 +1,6 @@
 # Allan roadmap
 
-Stage: 0.4.14
+Stage: 0.4.15
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -54,6 +54,7 @@ Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the fi
 - [x] 0.4.12: MCP client (`allan mcp`, `/mcp`, on-demand `load_tools`); voice in the TUI: hold Space to dictate, Ctrl+G, spoken replies, a spectrum dock, STT/TTS through KEYTRON BYOK, own PCs and local engines with automatic fallback; speech language from the system locale (no voice input in Termux)
 - [x] 0.4.13: `/mcp` panel (toggle, reconnect, load mode, remove — one server at a time, no restart); `/think` reasoning effort per model (OpenRouter, OpenAI-compatible, Anthropic) with a silent retry when unsupported; reasoning shown above replies
 - [x] 0.4.14: `allan serve` drops the code fences models put around `<file>` blocks in `/v1/llm/<provider>/chat/completions` (streamed and plain JSON), so the site stops leaving an empty code block after cutting the file into an attachment; ordinary code blocks are left alone
+- [x] 0.4.15: replies are printed as the model writes them (streaming for OpenAI-compatible and Anthropic backends, with tool calls and usage parsed from the stream); typing is never blocked while the agent works: `Enter` is a correction (at once after a tool) or goes to the queue, `Alt+Enter`/`/now` cuts the agent off, `Esc` stops it and the unfinished reply stays on screen and in the history; the input is free right after the answer; `web_search` through the KEYTRON Prime gateway and the `/web` command (replacing the DuckDuckGo stub); provider errors read as one line; tool calls with non-JSON arguments are reported back instead of run empty; message queue, steering, overlays, `/usage`, Morph provider and `fast_apply`, dynamic MCP and the interactive `/resume` from the Dec 26 work; TUI tests no longer touch `~/.allan/config.toml`
 - [ ] Per-user API keys on the worker, so a site user can bring their own model access
 
 ## Quality and releases

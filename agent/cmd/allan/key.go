@@ -46,16 +46,16 @@ func runKey(args []string) int {
 		sort.Strings(names)
 		for _, name := range names {
 			p := cfg.Providers[name]
-			key := "нет"
+			key := i18n.S("нет")
 			if p.APIKey != "" {
-				key = "есть"
+				key = i18n.S("есть")
 			}
-			fmt.Printf("%-14s type=%-9s base_url=%s ключ=%s\n", name, p.Type, p.BaseURL, key)
+			fmt.Print(i18n.F("%-14s type=%-9s base_url=%s ключ=%s\n", name, p.Type, p.BaseURL, key))
 		}
 		if len(names) == 0 {
-			fmt.Println("Провайдеры не настроены.")
+			fmt.Println(i18n.S("Провайдеры не настроены."))
 		}
-		fmt.Println("Хранилище ключей:", cfg.Secrets.Kind())
+		fmt.Println(i18n.S("Хранилище ключей:"), cfg.Secrets.Kind())
 	case "set", "add":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "allan key set <provider> [base_url]")
@@ -69,31 +69,31 @@ func runKey(args []string) int {
 			p.BaseURL = backend.DefaultBaseURL(name)
 		}
 		if p.BaseURL == "" {
-			fmt.Fprintf(os.Stderr, "%s не входит в список известных провайдеров — укажите base_url: allan key set %s <base_url>\n", name, name)
+			fmt.Fprint(os.Stderr, i18n.F("%s не входит в список известных провайдеров — укажите base_url: allan key set %s <base_url>\n", name, name))
 			return 2
 		}
 		if p.Type == "" {
 			p.Type = backend.ProviderType(name)
 		}
-		prompt := fmt.Sprintf("API-ключ для %s: ", name)
+		prompt := i18n.F("API-ключ для %s: ", name)
 		switch name {
 		case "openrouter":
 			prompt = i18n.S("API-ключ OpenRouter (пусто — войти через OpenRouter в браузере): ")
 		case "huggingface":
-			prompt = "Токен Hugging Face (hf_…, huggingface.co/settings/tokens): "
+			prompt = i18n.S("Токен Hugging Face (hf_…, huggingface.co/settings/tokens): ")
 		case "gigachat":
-			prompt = "Ключ авторизации GigaChat (developers.sber.ru/studio → API-ключи; не Client Secret): "
+			prompt = i18n.S("Ключ авторизации GigaChat (developers.sber.ru/studio → API-ключи; не Client Secret): ")
 		}
 		key, err := readSecret(prompt)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ввод ключа: %v\n", err)
+			fmt.Fprint(os.Stderr, i18n.F("ввод ключа: %v\n", err))
 			return 1
 		}
 		if key == "" && name == "openrouter" {
 			return loginOpenRouter(cfg)
 		}
 		if key == "" {
-			fmt.Fprintln(os.Stderr, "пустой ключ, ничего не сохранено")
+			fmt.Fprintln(os.Stderr, i18n.S("пустой ключ, ничего не сохранено"))
 			return 1
 		}
 		cfg.Providers[name] = p
@@ -112,14 +112,14 @@ func runKey(args []string) int {
 		name := backend.NormalizeProvider(args[1])
 		delete(cfg.Providers, name)
 		if err := cfg.Secrets.Delete(name); err != nil {
-			fmt.Fprintf(os.Stderr, "ключ не удалён: %v\n", err)
+			fmt.Fprint(os.Stderr, i18n.F("ключ не удалён: %v\n", err))
 			return 1
 		}
 		if err := config.Save(cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "config: %v\n", err)
 			return 1
 		}
-		fmt.Println("Удалено:", name)
+		fmt.Println(i18n.S("Удалено:"), name)
 	default:
 		fmt.Print(i18n.F(keyUsage, strings.Join(providers, ", ")))
 		return 2
@@ -138,7 +138,7 @@ func saveKey(cfg *config.Config, name, key string) int {
 		p.Type = backend.ProviderType(name)
 	}
 	if err := cfg.Secrets.Set(name, key); err != nil {
-		fmt.Fprintf(os.Stderr, "не удалось сохранить ключ в %s: %v\n", cfg.Secrets.Kind(), err)
+		fmt.Fprint(os.Stderr, i18n.F("не удалось сохранить ключ в %s: %v\n", cfg.Secrets.Kind(), err))
 		return 1
 	}
 	p.APIKey = key
@@ -147,7 +147,7 @@ func saveKey(cfg *config.Config, name, key string) int {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		return 1
 	}
-	fmt.Printf("Ключ для %s сохранён (%s), base_url=%s\n", name, cfg.Secrets.Kind(), p.BaseURL)
+	fmt.Print(i18n.F("Ключ для %s сохранён (%s), base_url=%s\n", name, cfg.Secrets.Kind(), p.BaseURL))
 	return 0
 }
 

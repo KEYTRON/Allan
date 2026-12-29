@@ -78,9 +78,9 @@ add("дополнить команду; при запущенном shell — п
 add("выбор в подсказке или списке, иначе история ввода",
     "move in the popup or list, otherwise walk the input history",
     "in Vorschlagsliste oder Liste bewegen, sonst Eingabehistorie durchgehen")
-add("закрыть подсказку или список; пока агент работает — остановить его",
-    "close the popup or list; while the agent is working — stop it",
-    "Vorschlagsliste oder Liste schließen; während der Agent läuft — ihn stoppen")
+add("закрыть подсказку или список; пока агент работает — остановить его, написанное остаётся",
+    "close the suggestion or list; while the agent works — stop it, what was written stays",
+    "Vorschlag oder Liste schließen; während der Agent arbeitet — ihn anhalten, Geschriebenes bleibt")
 add("прокрутка, колесо мыши тоже работает", "scroll; the mouse wheel works too",
     "scrollen; auch das Mausrad funktioniert")
 add("Shift+мышь", "Shift+mouse", "Shift+Maus")
@@ -398,7 +398,7 @@ add("продолжить сессию: --resume [id] (без id — после�
     "Sitzung fortsetzen: --resume [id] (ohne id — die letzte)")
 
 # --- long help texts (whole blocks are one catalog entry each) ---
-add('Allan %s — автономный агент в терминале\n\nИспользование:\n  allan [флаги]                 запустить TUI в текущей папке\n  allan key set <provider>      сохранить API-ключ (скрытый ввод, системный keyring)\n  allan key list | rm <provider>\n  allan connect [код]           связать эту машину с KEYTRON Prime (страница выдаёт код)\n  allan serve                   HTTP-воркер для телефона и сайта (обычно в фоне)\n  allan audio [setup]           голос этой машины для сайта: что умеет, поставить движки\n  allan mcp                     MCP-серверы для агента: list, add, rm, import claude\n  allan id                      имя, уникальный id и адрес этой машины\n  allan help                    эта справка\n\nФлаги:\n  --model <имя>          модель на этот запуск (например glm-5.2:cloud)\n  --backend <провайдер>  провайдер на этот запуск: ollama, openrouter, opencode, ...\n  --workspace <папка>    рабочая папка агента (по умолчанию текущая)\n  --resume [id]          продолжить последнюю сессию или конкретную по id\n  --no-memory            не читать и не писать память\n  --version              показать версию\n\nПровайдеры:\n  облачные   %s\n  локальные  ollama, llamacpp, lmstudio (без ключа, находятся автоматически)\n\nВнутри TUI: /help — команды, /model — выбрать модель, /api — ключи и эндпоинты,\n/connect — связать машину с KEYTRON Prime.\n\nФайлы:\n  ~/.allan/config.toml   настройки (без ключей)\n  ~/.allan/memory.db     память и сессии\n  ключи                  системный keyring, иначе ~/.allan/secrets.json (0600)\n\nПримеры:\n  allan key set openrouter\n  allan connect                       # печатает ссылку и ждёт код со страницы\n  allan serve --listen 127.0.0.1:8790\n  allan --backend opencode --model deepseek-v4-flash-free\n  allan --workspace ~/git/project --resume\n',
+add('Allan %s — автономный агент в терминале\n\nИспользование:\n  allan [флаги]                 запустить TUI в текущей папке\n  allan key set <provider>      сохранить API-ключ (скрытый ввод, системный keyring)\n  allan key list | rm <provider>\n  allan connect [код]           связать эту машину с KEYTRON Prime (страница выдаёт код)\n  allan serve                   HTTP-воркер для телефона и сайта (обычно в фоне)\n  allan audio [setup]           голос этой машины для сайта: что умеет, поставить движки\n  allan mcp                     MCP-серверы для агента: list, add, rm, import claude\n  allan id                      имя, уникальный id и адрес этой машины\n  allan help                    эта справка\n\nФлаги:\n  --model <имя>          модель на этот запуск (например glm-5.2:cloud)\n  --backend <провайдер>  провайдер на этот запуск: ollama, openrouter, opencode, ...\n  --workspace <папка>    рабочая папка агента (по умолчанию текущая)\n  --resume [id]          продолжить последнюю сессию или конкретную по id\n  --lang <ru|en|de>      язык интерфейса\n  --no-memory            не читать и не писать память\n  --version              показать версию\n\nПровайдеры:\n  облачные   %s\n  локальные  ollama, llamacpp, lmstudio (без ключа, находятся автоматически)\n\nВнутри TUI: /help — команды, /model — выбрать модель, /api — ключи и эндпоинты,\n/connect — связать машину с KEYTRON Prime, /lang — язык интерфейса.\n\nФайлы:\n  ~/.allan/config.toml   настройки (без ключей)\n  ~/.allan/memory.db     память и сессии\n  ключи                  системный keyring, иначе ~/.allan/secrets.json (0600)\n\nПримеры:\n  allan key set openrouter\n  allan connect                       # печатает ссылку и ждёт код со страницы\n  allan serve --listen 127.0.0.1:8790\n  allan --backend opencode --model deepseek-v4-flash-free\n  allan --workspace ~/git/project --resume\n',
     'Allan %s — autonomous terminal agent\n\nUsage:\n  allan [flags]                  start the TUI in the current folder\n  allan key set <provider>       store an API key (hidden input, system keyring)\n  allan key list | rm <provider>\n  allan connect [code]            pair this machine with KEYTRON Prime (the page issues a code)\n  allan serve                    HTTP worker for the phone and the site (usually in the background)\n  allan audio [setup]            the voice of this machine for the site: what it can do, install engines\n  allan mcp                      MCP servers for the agent: list, add, rm, import claude\n  allan id                       name, unique id and address of this machine\n  allan help                     this help\n\nFlags:\n  --model <name>           model for this run (for example glm-5.2:cloud)\n  --backend <provider>     provider for this run: ollama, openrouter, opencode, ...\n  --workspace <folder>     agent working folder (the current one by default)\n  --resume [id]            continue the last session, or a specific one by id\n  --lang <ru|en|de>        interface language\n  --no-memory              do not read or write memory\n  --version                show the version\n\nProviders:\n  cloud   %s\n  local   ollama, llamacpp, lmstudio (no key, found automatically)\n\nInside the TUI: /help — commands, /model — pick a model, /api — keys and endpoints,\n/connect — pair the machine with KEYTRON Prime, /lang — interface language.\n\nFiles:\n  ~/.allan/config.toml   settings (no keys)\n  ~/.allan/memory.db     memory and sessions\n  keys                   system keyring, otherwise ~/.allan/secrets.json (0600)\n\nExamples:\n  allan key set openrouter\n  allan connect                       # prints the link and waits for the code\n  allan serve --listen 127.0.0.1:8790\n  allan --backend opencode --model deepseek-v4-flash-free\n  allan --workspace ~/git/project --resume\n',
     'Allan %s — autonomer Agent im Terminal\n\nVerwendung:\n  allan [Flags]                  TUI im aktuellen Ordner starten\n  allan key set <anbieter>       API-Schlüssel speichern (verdeckte Eingabe, System-Keyring)\n  allan key list | rm <anbieter>\n  allan connect [Code]           Maschine mit KEYTRON Prime verbinden (die Seite gibt einen Code aus)\n  allan serve                    HTTP-Worker für Handy und Webseite (läuft meist im Hintergrund)\n  allan audio [setup]            Stimme dieser Maschine für die Webseite: was sie kann, Engines installieren\n  allan mcp                      MCP-Server für den Agenten: list, add, rm, import claude\n  allan id                       Name, eindeutige ID und Adresse dieser Maschine\n  allan help                     diese Hilfe\n\nFlags:\n  --model <name>           Modell für diesen Lauf (zum Beispiel glm-5.2:cloud)\n  --backend <anbieter>     Anbieter für diesen Lauf: ollama, openrouter, opencode, ...\n  --workspace <ordner>     Arbeitsordner des Agenten (standardmäßig der aktuelle)\n  --resume [id]            letzte Sitzung oder eine bestimmte per id fortsetzen\n  --lang <ru|en|de>        Sprache der Oberfläche\n  --no-memory              Speicher nicht lesen und nicht schreiben\n  --version                Version anzeigen\n\nAnbieter:\n  Cloud   %s\n  lokal   ollama, llamacpp, lmstudio (ohne Schlüssel, automatisch erkannt)\n\nIn der TUI: /help — Befehle, /model — Modell wählen, /api — Schlüssel und Endpunkte,\n/connect — Maschine mit KEYTRON Prime verbinden, /lang — Sprache der Oberfläche.\n\nDateien:\n  ~/.allan/config.toml   Einstellungen (keine Schlüssel)\n  ~/.allan/memory.db     Speicher und Sitzungen\n  Schlüssel              System-Keyring, sonst ~/.allan/secrets.json (0600)\n\nBeispiele:\n  allan key set openrouter\n  allan connect                       # gibt den Link aus und wartet auf den Code\n  allan serve --listen 127.0.0.1:8790\n  allan --backend opencode --model deepseek-v4-flash-free\n  allan --workspace ~/git/project --resume\n')
 add('allan key — API-ключи провайдеров (хранятся в системном keyring, не в config.toml)\n\n  allan key set <provider> [base_url]   ввести ключ скрытым вводом (или из stdin)\n  allan key login openrouter            войти в OpenRouter, ключ выдаст он сам\n  allan key rm <provider>               удалить провайдер и его ключ\n  allan key list                        провайдеры, эндпоинты и наличие ключей\n\nИзвестные провайдеры: %s\nДля своего OpenAI-совместимого эндпоинта укажите base_url.\n',
@@ -786,7 +786,276 @@ add("Размышления · %s/%s", "Reasoning · %s/%s", "Überlegungen · %
 add("Размышления для %s: как решит провайдер", "Reasoning for %s: provider default", "Überlegungen für %s: Standard des Anbieters")
 add("Размышления для %s: %s — но этот провайдер уровень не принимает", "Reasoning for %s: %s — but this provider does not take a level", "Überlegungen für %s: %s — aber dieser Anbieter nimmt keine Stufe an")
 add("Размышления для %s: %s. Если модель не умеет уровни, Allan молча отправит запрос без него", "Reasoning for %s: %s. If the model has no levels, Allan quietly sends the request without it", "Überlegungen für %s: %s. Kennt das Modell keine Stufen, sendet Allan die Anfrage still ohne")
-add("Модель не ответила за 5 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model", "The model did not answer within 5 minutes. Large free models (e.g. on NVIDIA) sometimes queue longer — retry or switch models: /model", "Das Modell hat nicht innerhalb von 5 Minuten geantwortet. Große kostenlose Modelle (z. B. bei NVIDIA) stehen manchmal länger in der Warteschlange — erneut versuchen oder Modell wechseln: /model")
+add("Модель не ответила за 15 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model",
+    "The model did not answer within 15 minutes. Large free models (e.g. on NVIDIA) sometimes queue longer — retry or switch models: /model",
+    "Das Modell hat nicht innerhalb von 15 Minuten geantwortet. Große kostenlose Modelle (z. B. bei NVIDIA) stehen manchmal länger in der Warteschlange — erneut versuchen oder Modell wechseln: /model")
+
+# --- expandable think/tools/compact, busy typing/queue/steering, /memory, /lang, dynamic MCP ---
+add("Продолжить сессию: /resume [id] (без аргументов — список последних)",
+    "Resume a session: /resume [id] (no arguments — interactive list)",
+    "Sitzung fortsetzen: /resume [id] (ohne Argument — Auswahlliste)")
+add("Язык интерфейса: ru, en, de (без аргументов — выбор)",
+    "Interface language: ru, en, de (no arguments — picker)",
+    "Sprache der Oberfläche: ru, en, de (ohne Argument — Auswahl)")
+add("Развернуть/свернуть рассуждения, вызовы инструментов и сводки /compact (Ctrl+E / Ctrl+O)",
+    "Expand or collapse reasoning, tool calls and /compact summaries (Ctrl+E / Ctrl+O)",
+    "Überlegungen, Werkzeugaufrufe und /compact-Karten auf-/zuklappen (Ctrl+E / Ctrl+O)")
+add("Память и факты: /memory [facts|add|search|del]",
+    "Memory and facts: /memory [facts|add|search|del]",
+    "Speicher und Fakten: /memory [facts|add|search|del]")
+add("MCP-серверы: управление, /mcp list, /mcp reload, /mcp add",
+    "MCP servers: manage, /mcp list, /mcp reload, /mcp add",
+    "MCP-Server: verwalten, /mcp list, /mcp reload, /mcp add")
+add("отправить; пока агент работает — уточнение (после инструмента) или в очередь; в подсказке — выполнить команду",
+    "send; while the agent works — a correction (after the tool) or to the queue; in the suggestion — run the command",
+    "senden; während der Agent arbeitet — eine Korrektur (nach dem Werkzeug) oder in die Warteschlange; im Vorschlag — Befehl ausführen")
+add("перебить агента новым сообщением: недописанный ответ остаётся (или /now <текст>)",
+    "cut the agent off with a new message: the unfinished reply stays (or /now <text>)",
+    "Agenten mit einer neuen Nachricht unterbrechen: die unfertige Antwort bleibt (oder /now <Text>)")
+add("развернуть или свернуть все рассуждения, вызовы инструментов и /compact",
+    "expand or collapse all reasoning, tool calls and /compact cards",
+    "alle Überlegungen, Werkzeugaufrufe und /compact-Karten auf- oder zuklappen")
+add("выбрать конкретный блок рассуждений или инструмента для разворачивания",
+    "pick a specific reasoning or tool block to expand/collapse",
+    "einen bestimmten Überlegungs- oder Werkzeugblock zum Auf-/Zuklappen wählen")
+add("выбор в подсказке или списке; на пустом вводе — править очередь или история ввода",
+    "move in popup/list; on empty input — edit queued message or walk input history",
+    "in Liste bewegen; bei leerer Eingabe — Warteschlange bearbeiten oder Eingabehistorie")
+add("Рассуждения", "Reasoning", "Überlegungen")
+add("%d строк", "%d lines", "%d Zeilen")
+add("Вызовы инструментов", "Tool calls", "Werkzeugaufrufe")
+add("Сжатие контекста", "Context compaction", "Kontextverdichtung")
+add("Контекст сжат", "Context compacted", "Kontext verdichtet")
+add("Пока нет блоков рассуждений, вызовов инструментов или сжатий для просмотра.",
+    "No reasoning, tool call, or compaction blocks to inspect yet.",
+    "Noch keine Überlegungen, Werkzeugaufrufe oder Verdichtungen zum Ansehen.")
+add("Просмотр блоков · Enter — развернуть/свернуть · Ctrl+O — все",
+    "Inspect blocks · Enter — toggle · Ctrl+O — toggle all",
+    "Blöcke prüfen · Enter — umschalten · Ctrl+O — alle umschalten")
+add("⏳ В очереди (%d)", "⏳ Queued (%d)", "⏳ In Warteschlange (%d)")
+add("↑ — вернуть в ввод · Alt+Enter — перебить",
+    "↑ — edit last · Alt+Enter — interrupt",
+    "↑ — bearbeiten · Alt+Enter — unterbrechen")
+add("… и ещё %d", "… and %d more", "… und %d weitere")
+add("Память включена\nsession=%s\ndb=%s\nсессий=%d · фактов=%d\nchromadb=%s\ntool_calls=%d · tokens_in=%d · tokens_out=%d\n\nКоманды: /memory facts | /memory add <текст> | /memory search <запрос> | /memory del <id>",
+    "Memory enabled\nsession=%s\ndb=%s\nsessions=%d · facts=%d\nchromadb=%s\ntool_calls=%d · tokens_in=%d · tokens_out=%d\n\nCommands: /memory facts | /memory add <text> | /memory search <query> | /memory del <id>",
+    "Speicher aktiv\nsession=%s\ndb=%s\nSitzungen=%d · Fakten=%d\nchromadb=%s\ntool_calls=%d · tokens_in=%d · tokens_out=%d\n\nBefehle: /memory facts | /memory add <Text> | /memory search <Suche> | /memory del <id>")
+add("Сохранённых фактов пока нет. Добавить: /memory add <текст>",
+    "No saved facts yet. Add one: /memory add <text>",
+    "Noch keine gespeicherten Fakten. Hinzufügen: /memory add <Text>")
+add("Сохранённые факты:\n", "Saved facts:\n", "Gespeicherte Fakten:\n")
+add("Использование: /memory add <факт>", "Usage: /memory add <fact>", "Verwendung: /memory add <Fakt>")
+add("Факт сохранён в память и будет подтягиваться в похожих задачах.",
+    "Fact saved to memory and will be recalled in relevant tasks.",
+    "Fakt gespeichert und wird bei passenden Aufgaben eingeblendet.")
+add("Использование: /memory search <запрос>", "Usage: /memory search <query>", "Verwendung: /memory search <Suche>")
+add("По этому запросу в фактах ничего не найдено.", "No matching facts found.", "Keine passenden Fakten gefunden.")
+add("Использование: /memory del <id>", "Usage: /memory del <id>", "Verwendung: /memory del <id>")
+add("Нужен числовой id факта (посмотреть: /memory facts)",
+    "Need a numeric fact id (see /memory facts)",
+    "Numerische Fakt-ID erforderlich (siehe /memory facts)")
+add("Факт #%d удалён.", "Fact #%d deleted.", "Fakt #%d gelöscht.")
+add("Подкоманды /memory: facts, add, search, del",
+    "/memory subcommands: facts, add, search, del",
+    "/memory Unterbefehle: facts, add, search, del")
+add("Язык интерфейса", "Interface language", "Sprache der Oberfläche")
+add("Нет сохранённых сессий", "No saved sessions", "Keine gespeicherten Sitzungen")
+add("%d сообщ.", "%d msgs", "%d Nachr.")
+add("Продолжить сессию · Enter — выбрать", "Resume session · Enter — choose", "Sitzung fortsetzen · Enter — wählen")
+add("Конфиг MCP перечитан с диска без перезапуска.\n",
+    "MCP config reloaded from disk without restarting.\n",
+    "MCP-Konfiguration ohne Neustart neu geladen.\n")
+add("Использование: /mcp add <имя> <команда [арг…] | url [--sse]>",
+    "Usage: /mcp add <name> <command [args…] | url [--sse]>",
+    "Verwendung: /mcp add <Name> <Befehl [Arg…] | URL [--sse]>")
+add("MCP %s добавлен, подключаюсь…", "MCP %s added, connecting…", "MCP %s hinzugefügt, verbinde…")
+add("MCP %s: режим загрузки → %s (применено на лету)",
+    "MCP %s: load policy → %s (applied live)",
+    "MCP %s: Lademodus → %s (live übernommen)")
+add("вывод (%d строк) · Ctrl+O — свернуть", "output (%d lines) · Ctrl+O — collapse", "Ausgabe (%d Zeilen) · Ctrl+O — zuklappen")
+add("… ещё %d строк скрыто для защиты терминала", "… %d more lines hidden to protect the terminal", "… %d weitere Zeilen zum Schutz des Terminals ausgeblendet")
+add("    … ещё %d строк · Ctrl+O — развернуть", "    … %d more lines · Ctrl+O — expand", "    … noch %d Zeilen · Ctrl+O — aufklappen")
+add("аргументы", "arguments", "Argumente")
+add("Ctrl+O — развернуть", "Ctrl+O — expand", "Ctrl+O — aufklappen")
+add("Ctrl+O — свернуть", "Ctrl+O — collapse", "Ctrl+O — zuklappen")
+add("  │ … ещё %d строк · Ctrl+O — развернуть", "  │ … %d more lines · Ctrl+O — expand", "  │ … noch %d Zeilen · Ctrl+O — aufklappen")
+add("сообщений: %d → %d · токены: ~%s → ~%s (−%d%%)",
+    "messages: %d → %d · tokens: ~%s → ~%s (−%d%%)",
+    "Nachrichten: %d → %d · Tokens: ~%s → ~%s (−%d%%)")
+add("… ещё %d строк · Ctrl+O — развернуть", "… %d more lines · Ctrl+O — expand", "… noch %d Zeilen · Ctrl+O — aufklappen")
+add("Enter — в очередь · Alt+Enter — перебить · Esc — стоп",
+    "Enter — queue · Alt+Enter — interrupt · Esc — stop",
+    "Enter — einreihen · Alt+Enter — unterbrechen · Esc — stopp")
+add("Остановлено (очередь из %d сообщ. на паузе: ↑ — вернуть, /queue clear — очистить)",
+    "Stopped (%d queued msg(s) paused: ↑ to edit, /queue clear to drop)",
+    "Angehalten (%d Nachricht(en) in Warteschlange pausiert: ↑ bearbeiten, /queue clear leeren)")
+add("Русский", "Русский", "Русский")
+add("показать сохранённые факты", "show saved facts", "gespeicherte Fakten anzeigen")
+add("запомнить факт", "remember a fact", "Fakt merken")
+add("поиск по фактам", "search saved facts", "Fakten durchsuchen")
+add("удалить факт по id", "delete a fact by id", "Fakt per ID löschen")
+add("состояние серверов текстом", "server status as text", "Serverstatus als Text")
+add("перечитать config.toml без перезапуска", "reload config.toml without restarting", "config.toml ohne Neustart neu laden")
+add("добавить MCP-сервер на лету", "add an MCP server live", "MCP-Server live hinzufügen")
+add("⚡ Уточнение передано — агент учтёт его сразу после текущего инструмента.",
+    "⚡ Follow-up injected — the agent will pick it up right after the current tool.",
+    "⚡ Hinweis übergeben — der Agent berücksichtigt ihn direkt nach dem aktuellen Werkzeug.")
+add("⚡ Перебиваю текущий запрос…", "⚡ Interrupting current request…", "⚡ Laufende Anfrage wird unterbrochen…")
+add("Эта облачная модель платная на вашем тарифе Ollama — выберите другую: /model",
+    "This cloud model is paid on your Ollama plan — pick another: /model",
+    "Dieses Cloud-Modell ist in Ihrem Ollama-Tarif kostenpflichtig — wählen Sie ein anderes: /model")
+add("Очередь сообщений очищена.", "Message queue cleared.", "Nachrichtenwarteschlange geleert.")
+add("Очередь сообщений пуста.", "Message queue is empty.", "Nachrichtenwarteschlange ist leer.")
+add("В очереди (%d):\n", "Queued (%d):\n", "In Warteschlange (%d):\n")
+add("Очистить: /queue clear", "Clear: /queue clear", "Leeren: /queue clear")
+add("переключить язык (ru / en / de)", "switch language (ru / en / de)", "Sprache wechseln (ru / en / de)")
+add("развернуть/свернуть рассуждения и инструменты", "expand/collapse reasoning and tools", "Überlegungen und Werkzeuge auf-/zuklappen")
+add("выбрать конкретный блок для просмотра", "pick a block to inspect", "einen Block zum Prüfen wählen")
+add("токенов", "tokens", "Tokens")
+add("флаг %s требует значение\n", "flag %s requires a value\n", "Flag %s erfordert einen Wert\n")
+add("неизвестный флаг: %s\n", "unknown flag: %s\n", "unbekanntes Flag: %s\n")
+add("процесс %d ещё не завершился после SIGTERM — pid-файл сохранён\n",
+    "process %d is still running after SIGTERM — pid file kept\n",
+    "Prozess %d läuft nach SIGTERM noch — PID-Datei behalten\n")
+
+# --- modal overlays, redesigned /usage, slash popup ---
+add("Расход: эта сессия, контекст, сегодня, месяц, год и балансы",
+    "Spending: this session, context, today, month, year and balances",
+    "Verbrauch: diese Sitzung, Kontext, heute, Monat, Jahr und Guthaben")
+add("Очередь сообщений: показать или /queue clear",
+    "Message queue: show or /queue clear",
+    "Nachrichtenwarteschlange: anzeigen oder /queue clear")
+add("Память", "Memory", "Speicher")
+add("Память · факты", "Memory · facts", "Speicher · Fakten")
+add("Память · поиск", "Memory · search", "Speicher · Suche")
+add("MCP-серверы", "MCP servers", "MCP-Server")
+add("Esc / Enter / q — закрыть", "Esc / Enter / q — close", "Esc / Enter / q — schließen")
+add("↑↓ / колесо — прокрутка · ", "↑↓ / wheel — scroll · ", "↑↓ / Rad — scrollen · ")
+add("r — обновить · ", "r — refresh · ", "r — aktualisieren · ")
+add("Расход и контекст", "Usage & context", "Verbrauch & Kontext")
+add("развернуть последние рассуждения", "expand last reasoning", "letzte Überlegungen aufklappen")
+add("показать навык по id", "show skill by id", "Fähigkeit per ID anzeigen")
+add("удалить навык по id", "delete skill by id", "Fähigkeit per ID löschen")
+add("экспорт навыков в JSON", "export skills as JSON", "Fähigkeiten als JSON exportieren")
+add("очистить очередь сообщений", "clear message queue", "Nachrichtenwarteschlange leeren")
+add("Справка", "Help", "Hilfe")
+add("Очередь сообщений", "Message queue", "Nachrichtenwarteschlange")
+add("Доступные инструменты", "Available tools", "Verfügbare Werkzeuge")
+add("Конфигурация", "Configuration", "Konfiguration")
+add("План агента", "Agent plan", "Agentenplan")
+add("Навыки", "Skills", "Fähigkeiten")
+add("API-провайдеры и ключи", "API providers & keys", "API-Anbieter & Schlüssel")
+add("API-провайдеры", "API providers", "API-Anbieter")
+add("  %d из %d · ↑↓ выбор · Tab дополнить · Enter выполнить",
+    "  %d of %d · ↑↓ move · Tab complete · Enter run",
+    "  %d von %d · ↑↓ wählen · Tab ergänzen · Enter ausführen")
+add("Сжатие контекста (/compact)", "Context compaction (/compact)", "Kontextverdichtung (/compact)")
+add("Сейчас в истории %d сообщ. (~%s токенов).\n\nДля /compact нужно минимум 3 сообщения: последние 2 всегда сохраняются дословно, а более старые сворачиваются в сводку.",
+    "History currently has %d msg(s) (~%s tokens).\n\n/compact needs at least 3 messages: the last 2 stay verbatim, and older ones are condensed into a summary.",
+    "Der Verlauf enthält derzeit %d Nachr. (~%s Tokens).\n\n/compact benötigt mindestens 3 Nachrichten: die letzten 2 bleiben wörtlich erhalten, ältere werden verdichtet.")
+add("Сессия · с %s (%s)", "Session · since %s (%s)", "Sitzung · seit %s (%s)")
+add("ходов %d · токены %s → %s · инструменты %d",
+    "turns %d · tokens %s → %s · tools %d",
+    "Züge %d · Tokens %s → %s · Werkzeuge %d")
+add("Контекст диалога", "Conversation context", "Gesprächskontext")
+add("  сообщений в истории: %d · оценка: ~%s ток.",
+    "  messages in history: %d · estimate: ~%s tok.",
+    "  Nachrichten im Verlauf: %d · Schätzung: ~%s Tok.")
+add("· /compact готов", "· /compact ready", "· /compact bereit")
+add("· для /compact нужно от 3 сообщений", "· /compact needs 3+ messages", "· /compact ab 3 Nachrichten")
+add("◌ Загружаю статистику KEYTRON Prime и балансы провайдеров…",
+    "◌ Loading KEYTRON Prime stats and provider balances…",
+    "◌ Lade KEYTRON-Prime-Statistik und Guthaben…")
+add("эта сессия: %s", "this session: %s", "diese Sitzung: %s")
+add("не ответил: %v", "no response: %v", "keine Antwort: %v")
+add("не подключено (%s)", "not connected (%s)", "nicht verbunden (%s)")
+add("Балансы", "Balances", "Guthaben")
+add("балансы не найдены", "no balances reported", "keine Guthaben gefunden")
+add("Остаток сообщают DeepSeek, OpenRouter и ElevenLabs; у остальных — только в их кабинетах.",
+    "DeepSeek, OpenRouter and ElevenLabs report balances; others only in their dashboards.",
+    "DeepSeek, OpenRouter und ElevenLabs melden das Restguthaben; andere nur im Kundenkonto.")
+
+# --- streaming replies, steering and web search (/web) ---
+add("Allan размышляет", "Allan is thinking", "Allan überlegt")
+add("Allan отвечает", "Allan is answering", "Allan antwortet")
+add("Выполняю инструменты", "Running tools", "Werkzeuge laufen")
+add("остановлено — Esc", "stopped — Esc", "angehalten — Esc")
+add("перебить агента этим сообщением", "cut the agent off with this message", "Agenten mit dieser Nachricht unterbrechen")
+add("пока агент работает — уточнение: он увидит его сразу",
+    "while the agent works — a correction: it sees it right away",
+    "während der Agent arbeitet — eine Korrektur: er sieht sie sofort")
+add("Поиск в интернете: /web <запрос>, /web engine <searxng|brave|both|ygg|all|auto>, on/off, limit",
+    "Web search: /web <query>, /web engine <searxng|brave|both|ygg|all|auto>, on/off, limit",
+    "Websuche: /web <Anfrage>, /web engine <searxng|brave|both|ygg|all|auto>, on/off, limit")
+add("поиск в интернете: /web <запрос>, движок, вкл/выкл",
+    "web search: /web <query>, engine, on/off",
+    "Websuche: /web <Anfrage>, Suchmaschine, ein/aus")
+add("включить инструмент web_search", "enable the web_search tool", "das Werkzeug web_search aktivieren")
+add("выключить автоматический поиск — /web <запрос> остаётся",
+    "turn off automatic search — /web <query> stays",
+    "automatische Suche aus — /web <Anfrage> bleibt")
+add("движок по умолчанию", "default engine", "Standard-Suchmaschine")
+add("сколько результатов возвращать (1..20)", "how many results to return (1..20)", "wie viele Ergebnisse zurückgeben (1..20)")
+add("Веб-поиск", "Web search", "Websuche")
+add("Состояние", "State", "Status")
+add("Двигатель", "Engine", "Suchmaschine")
+add("Включён", "Enabled", "Aktiviert")
+add("Выключен", "Disabled", "Deaktiviert")
+add("вкл", "on", "ein")
+add("выкл", "off", "aus")
+add("модель сама решает, когда искать", "the model decides when to search", "das Modell entscheidet selbst, wann gesucht wird")
+add("только по /web <запрос>", "only on /web <query>", "nur bei /web <Anfrage>")
+add("свой SearXNG на сервере — бесплатно", "own SearXNG on the server — free", "eigenes SearXNG auf dem Server — kostenlos")
+add("Brave Search API — платно после бесплатного лимита",
+    "Brave Search API — paid after the free allowance",
+    "Brave Search API — nach dem Freikontingent kostenpflichtig")
+add("SearXNG и Brave вместе", "SearXNG and Brave together", "SearXNG und Brave zusammen")
+add("сеть Yggdrasil — бесплатно, но медленно", "Yggdrasil network — free, but slow", "Yggdrasil-Netz — kostenlos, aber langsam")
+add("все двигатели сразу", "all engines at once", "alle Suchmaschinen auf einmal")
+add("как на сайте: Brave, если есть ключ, иначе SearXNG",
+    "as on the site: Brave if there is a key, otherwise SearXNG",
+    "wie auf der Website: Brave, wenn ein Schlüssel da ist, sonst SearXNG")
+add("Движок: /web engine <имя>", "Engine: /web engine <name>", "Suchmaschine: /web engine <Name>")
+add("Неизвестный движок: %s. Доступны: %s.", "Unknown engine: %s. Available: %s.", "Unbekannte Suchmaschine: %s. Verfügbar: %s.")
+add("Движок веб-поиска: %s — %s", "Web search engine: %s — %s", "Suchmaschine für die Websuche: %s — %s")
+add("Веб-поиск возвращает %d результатов.", "Web search returns %d results.", "Die Websuche liefert %d Ergebnisse.")
+add("Сколько результатов возвращать: число от 1 до 20, получено %s.",
+    "How many results to return: a number from 1 to 20, got %s.",
+    "Wie viele Ergebnisse zurückgegeben werden: eine Zahl von 1 bis 20, erhalten: %s.")
+add("Инструмент web_search включён: модель сама ищет, когда вопросу нужны свежие данные.",
+    "The web_search tool is on: the model searches on its own when a question needs fresh data.",
+    "Das Werkzeug web_search ist an: das Modell sucht von selbst, wenn eine Frage frische Daten braucht.")
+add("Автоматический веб-поиск выключен: модель не ищет сама, /web <запрос> по-прежнему работает.",
+    "Automatic web search is off: the model does not search on its own, /web <query> still works.",
+    "Automatische Websuche ist aus: das Modell sucht nicht von selbst, /web <Anfrage> funktioniert weiter.")
+add("Для поиска нужен ключ KEYTRON Prime: allan connect (связать машину) или allan key set keytron.",
+    "Searching needs a KEYTRON Prime key: allan connect (link the machine) or allan key set keytron.",
+    "Für die Suche ist ein KEYTRON-Prime-Schlüssel nötig: allan connect (Maschine verknüpfen) oder allan key set keytron.")
+add("Веб-поиск идёт через KEYTRON Prime, а ключа у этого агента нет. Свяжите машину (allan connect) или задайте ключ: allan key set keytron",
+    "Web search goes through KEYTRON Prime, and this agent has no key. Link the machine (allan connect) or set a key: allan key set keytron",
+    "Die Websuche läuft über KEYTRON Prime, und dieser Agent hat keinen Schlüssel. Maschine verknüpfen (allan connect) oder Schlüssel setzen: allan key set keytron")
+add("ключ KEYTRON Prime есть", "KEYTRON Prime key present", "KEYTRON-Prime-Schlüssel vorhanden")
+add("ключа KEYTRON Prime нет", "no KEYTRON Prime key", "kein KEYTRON-Prime-Schlüssel")
+
+# --- pairing status (internal/link) and the connect prompt ---
+add("Машина не связана с KEYTRON Prime.", "This machine is not linked to KEYTRON Prime.", "Diese Maschine ist nicht mit KEYTRON Prime verknüpft.")
+add("сервер     %s\n", "server     %s\n", "Server     %s\n")
+add("имя        %s\n", "name       %s\n", "Name       %s\n")
+add("worker id  %s\n", "worker id  %s\n", "Worker-ID  %s\n")
+add("хост       %s\n", "host       %s\n", "Host       %s\n")
+add("привязан   неизвестно когда\n", "linked     at an unknown time\n", "verknüpft  Zeitpunkt unbekannt\n")
+add("привязан   %s\n", "linked     %s\n", "verknüpft  %s\n")
+add("токен      ОТСУТСТВУЕТ — пройдите allan connect заново\n", "token      MISSING — run allan connect again\n", "Token      FEHLT — allan connect erneut ausführen\n")
+add("токен      %s\n", "token      %s\n", "Token      %s\n")
+add("Связать эту машину с KEYTRON Prime\n\n  1. Откройте в браузере:  %s/pair\n  2. Войдите на сайт (или зарегистрируйтесь)\n  3. Нажмите «Выдать код» и скопируйте код\n  4. Вставьте его сюда: /connect <код>\n\n",
+    "Link this machine to KEYTRON Prime\n\n  1. Open in a browser:  %s/pair\n  2. Sign in to the site (or register)\n  3. Press “Issue code” and copy the code\n  4. Paste it here: /connect <code>\n\n",
+    "Diese Maschine mit KEYTRON Prime verknüpfen\n\n  1. Im Browser öffnen:  %s/pair\n  2. Auf der Webseite anmelden (oder registrieren)\n  3. „Code ausstellen“ drücken und den Code kopieren\n  4. Hier einfügen: /connect <Code>\n\n")
+add("Код со страницы: ", "Code from the page: ", "Code von der Seite: ")
+add("лог пуст: ", "log is empty: ", "Log ist leer: ")
+add("нет токена воркера", "no worker token", "kein Worker-Token")
+add("из --token", "from --token", "aus --token")
+add("из ALLAN_WORKER_TOKEN", "from ALLAN_WORKER_TOKEN", "aus ALLAN_WORKER_TOKEN")
+add("из allan connect", "from allan connect", "aus allan connect")
 
 def main():
     files = sorted(glob.glob("internal/tui/*.go")) + sorted(glob.glob("cmd/allan/*.go"))

@@ -10,15 +10,18 @@ var (
 	ColorOrange = lipgloss.Color("#ff9f5a")
 	ColorYellow = lipgloss.Color("#f5c842")
 	ColorRed    = lipgloss.Color("#ff6b6b")
+	ColorPurple = lipgloss.Color("#a78bfa")
 	ColorFg     = lipgloss.Color("#e6e6ea")
 	ColorMuted  = lipgloss.Color("#8a8a9a")
 	ColorDim    = lipgloss.Color("#55556a")
 
-	StyleBrand = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
-	StyleMuted = lipgloss.NewStyle().Foreground(ColorMuted)
-	StyleDim   = lipgloss.NewStyle().Foreground(ColorDim)
-	StyleText  = lipgloss.NewStyle().Foreground(ColorFg)
-	StyleKey   = lipgloss.NewStyle().Foreground(ColorAccent)
+	StyleBrand     = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
+	StyleMuted     = lipgloss.NewStyle().Foreground(ColorMuted)
+	StyleDim       = lipgloss.NewStyle().Foreground(ColorDim)
+	StyleText      = lipgloss.NewStyle().Foreground(ColorFg)
+	StyleKey       = lipgloss.NewStyle().Foreground(ColorAccent)
+	StyleThinkHead = lipgloss.NewStyle().Foreground(ColorPurple).Bold(true)
+	StyleThinkBar  = lipgloss.NewStyle().Foreground(ColorPurple)
 
 	StyleUserBar = lipgloss.NewStyle().
 			BorderStyle(lipgloss.ThickBorder()).
@@ -33,12 +36,23 @@ var (
 	StyleError    = lipgloss.NewStyle().Foreground(ColorRed)
 	StyleOK       = lipgloss.NewStyle().Foreground(ColorGreen)
 
+	StyleCompactBox = lipgloss.NewStyle().
+			BorderStyle(lipgloss.RoundedBorder()).
+			BorderForeground(ColorAccent).
+			Padding(0, 1)
+
+	StyleQueueBar = lipgloss.NewStyle().
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderLeft(true).
+			BorderForeground(ColorYellow).
+			PaddingLeft(1)
+
 	StyleInput = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(ColorAccent).
 			Padding(0, 1)
 
-	StyleInputBusy = StyleInput.BorderForeground(ColorDim)
+	StyleInputBusy = StyleInput.BorderForeground(ColorYellow)
 
 	StylePopup = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).

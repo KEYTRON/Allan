@@ -117,15 +117,22 @@ func Build(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	registry.Register(tools.NewReadFileTool(workspace))
 	registry.Register(tools.NewWriteFileTool(workspace))
-	registry.Register(tools.NewSearchTool())
+	// веб-поиск работает через шлюз KEYTRON Prime: инструмент появляется сам,
+	// когда есть ключ keytron и [tools.web] не выключен
+	if web := tools.NewWebSearchFromConfig(cfg); web != nil {
+		registry.Register(web)
+	}
+	if cfg.Tools.Morph.FastApply {
+		if mc := backend.NewMorphClientFromConfig(cfg); mc != nil {
+			registry.Register(tools.NewFastApplyTool(workspace, mc))
+		}
+	}
 	if cfg.Tools.SSH.Enabled && !opts.NoSSH {
 		registry.Register(tools.NewSSHTool(cfg.Tools.SSH.KnownHostsStrict, cfg.Tools.SSH.DefaultTimeout))
 	}
-	if len(cfg.MCP) > 0 {
-		// подключение общее на процесс и идёт в фоне: инструменты MCP-серверов
-		// появятся в реестре, как только их сервер ответит
-		mcp.Shared(cfg).Attach(registry)
-	}
+	// Always attach the shared MCP manager so servers added or enabled later
+	// at runtime appear in this session's registry without restarting the CLI.
+	mcp.Shared(cfg).Attach(registry)
 
 	var mem *memory.Memory
 	if cfg.Memory.Enabled && !opts.NoMemory {
@@ -178,20 +185,26 @@ func Build(ctx context.Context, opts Options) (*Runtime, error) {
 // Resume loads a past conversation back into the agent and returns it, so the
 // frontend can show the same transcript instead of an empty screen.
 //
-// sessionID may be empty: then the most recent finished session is taken. The
-// session keeps its id and is reopened, so the continuation is appended to the
-// same history in SQLite.
+// sessionID may be empty (most recent non-empty session) or a unique id prefix.
+// The session keeps its id and is reopened, so the continuation is appended to
+// the same history in SQLite.
 func (r *Runtime) Resume(ctx context.Context, sessionID string, n int) ([]memory.ConvMessage, error) {
 	if r.Memory == nil {
 		return nil, errors.New("память отключена, --resume не работает (уберите --no-memory)")
 	}
-	id := sessionID
+	id := strings.TrimSpace(sessionID)
 	if id == "" {
 		last, err := r.Memory.LastSessionID(ctx)
 		if err != nil {
 			return nil, err
 		}
 		id = last
+	} else {
+		resolved, err := r.Memory.ResolveSessionID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		id = resolved
 	}
 	msgs, err := r.Memory.SessionMessages(ctx, id, n)
 	if err != nil {
@@ -200,20 +213,45 @@ func (r *Runtime) Resume(ctx context.Context, sessionID string, n int) ([]memory
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("сессия %s пуста", id)
 	}
-	r.Agent.History = nil
-	for _, mg := range msgs {
-		switch mg.Role {
-		case "user":
-			r.Agent.History = append(r.Agent.History, backend.Message{Role: backend.RoleUser, Content: mg.Content})
-		case "assistant":
-			r.Agent.History = append(r.Agent.History, backend.Message{Role: backend.RoleAssistant, Content: mg.Content})
-		}
+	// Drop the unused empty session created by Build before switching to the resumed one.
+	if r.Agent.SessionID != "" && r.Agent.SessionID != id {
+		_ = r.Memory.DeleteSessionIfEmpty(ctx, r.Agent.SessionID)
 	}
+	r.Agent.History = HistoryFromConvMessages(msgs)
 	if err := r.Memory.ReopenSession(ctx, id, time.Now(), r.Cfg.Backend.Type, r.Cfg.Backend.Model); err != nil {
 		return msgs, fmt.Errorf("сессия %s загружена, но не переоткрыта: %w", id, err)
 	}
 	r.Agent.SessionID = id
 	return msgs, nil
+}
+
+// HistoryFromConvMessages rebuilds the model's message slice from stored SQLite
+// messages, respecting the latest [compact] summary if one was recorded.
+func HistoryFromConvMessages(msgs []memory.ConvMessage) []backend.Message {
+	start := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "system" && strings.HasPrefix(msgs[i].Content, "[compact]\n") {
+			start = i
+			break
+		}
+	}
+	var out []backend.Message
+	for _, mg := range msgs[start:] {
+		switch mg.Role {
+		case "system":
+			if sum, ok := strings.CutPrefix(mg.Content, "[compact]\n"); ok {
+				out = append(out,
+					backend.Message{Role: backend.RoleUser, Content: "Сводка предыдущей части разговора (сжата командой /compact):\n\n" + sum},
+					backend.Message{Role: backend.RoleAssistant, Content: "Понял, продолжаю с учётом сводки."},
+				)
+			}
+		case "user":
+			out = append(out, backend.Message{Role: backend.RoleUser, Content: mg.Content})
+		case "assistant":
+			out = append(out, backend.Message{Role: backend.RoleAssistant, Content: mg.Content})
+		}
+	}
+	return out
 }
 
 // Close finishes the memory session and flushes stats.
@@ -236,7 +274,11 @@ func resolveWorkspace(cfg *config.Config, override string) (string, error) {
 		if cfg.Agent.Workspace != "" && cfg.Agent.Workspace != "." {
 			workspace = config.Expand(cfg.Agent.Workspace)
 		} else {
-			workspace, _ = filepath.Abs(".")
+			wd, err := filepath.Abs(".")
+			if err != nil {
+				return "", err
+			}
+			workspace = wd
 		}
 	}
 	return filepath.Abs(workspace)

@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +44,22 @@ func (r *ReadFileTool) resolve(p string) string {
 	return filepath.Join(r.Workspace, p)
 }
 
-const maxFileSize = 50 * 1024
+const (
+	maxFileSize     = 50 * 1024
+	maxStreamedSize = 10 * 1024 * 1024
+)
+
+func paramInt(params map[string]any, key string) (int, bool) {
+	switch v := params[key].(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	}
+	return 0, false
+}
 
 func (r *ReadFileTool) Run(ctx context.Context, params map[string]any) (string, error) {
 	path, _ := params["path"].(string)
@@ -57,57 +74,81 @@ func (r *ReadFileTool) Run(ctx context.Context, params map[string]any) (string, 
 	if info.IsDir() {
 		return "", fmt.Errorf("%s is a directory", path)
 	}
-	data, err := os.ReadFile(full)
-	if err != nil {
-		return "", err
-	}
-	lines := strings.Split(string(data), "\n")
-	startLine := 1
-	endLine := len(lines)
-	if v, ok := params["start_line"].(float64); ok {
-		startLine = int(v)
-	}
-	if v, ok := params["end_line"].(float64); ok {
-		endLine = int(v)
-	}
-	if startLine < 1 {
+	startLine, hasStart := paramInt(params, "start_line")
+	endLine, hasEnd := paramInt(params, "end_line")
+	if !hasStart || startLine < 1 {
 		startLine = 1
 	}
-	if endLine > len(lines) {
-		endLine = len(lines)
-	}
-	if startLine > endLine {
+	if hasEnd && endLine < startLine {
 		return "", fmt.Errorf("start_line > end_line")
 	}
 
-	truncated := false
-	if info.Size() > maxFileSize && (params["start_line"] == nil && params["end_line"] == nil) {
-		// Return only first N lines
-		approxLines := 0
-		var size int64
-		for i, l := range lines {
-			size += int64(len(l)) + 1
-			if size > maxFileSize {
-				approxLines = i
+	// Stream line-by-line so huge files are never read whole into memory.
+	f, err := os.Open(full)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	var (
+		sb        strings.Builder
+		rawBuf    strings.Builder
+		reader    = bufio.NewReaderSize(f, 32*1024)
+		lineNo    = 0
+		shown     = 0
+		bytesRead int64
+		truncated bool
+	)
+	hasRange := hasStart || hasEnd
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		line, err := reader.ReadString('\n')
+		if len(line) == 0 && err == io.EOF {
+			break
+		}
+		lineNo++
+		trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if lineNo >= startLine && (!hasEnd || lineNo <= endLine) {
+			if !hasRange && bytesRead+int64(len(trimmed))+1 > maxFileSize && shown > 0 {
+				truncated = true
 				break
 			}
+			if hasRange && bytesRead+int64(len(trimmed))+1 > maxStreamedSize && shown > 0 {
+				truncated = true
+				break
+			}
+			fmt.Fprintf(&sb, "%5d  %s\n", lineNo, trimmed)
+			if r.OnRead != nil && rawBuf.Len() < maxFileSize {
+				rawBuf.WriteString(trimmed)
+				rawBuf.WriteByte('\n')
+			}
+			bytesRead += int64(len(trimmed)) + 1
+			shown++
 		}
-		if approxLines > 0 {
-			endLine = approxLines
-			truncated = true
+		if hasEnd && lineNo >= endLine {
+			break
 		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if shown == 0 && lineNo > 0 && startLine > lineNo {
+		return "", fmt.Errorf("start_line (%d) exceeds file length (%d lines)", startLine, lineNo)
 	}
 
-	var sb strings.Builder
-	if truncated {
-		sb.WriteString(fmt.Sprintf("[warn] file %s is %d bytes; showing first %d of %d lines\n", path, info.Size(), endLine, len(lines)))
-	}
-	for i := startLine - 1; i < endLine && i < len(lines); i++ {
-		sb.WriteString(fmt.Sprintf("%5d  %s\n", i+1, lines[i]))
-	}
 	out := sb.String()
+	if truncated {
+		header := fmt.Sprintf("[warn] file %s is %d bytes; showing lines %d..%d (use start_line/end_line to read more)\n",
+			path, info.Size(), startLine, startLine+shown-1)
+		out = header + out
+	}
 	if r.OnRead != nil {
-		r.OnRead(full, string(data))
+		r.OnRead(full, rawBuf.String())
 	}
 	return out, nil
 }

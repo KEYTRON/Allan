@@ -104,20 +104,65 @@ var (
 
 // Shared возвращает менеджер процесса для этой конфигурации, при первом вызове
 // запуская подключение в фоне. Если набор серверов в конфиге поменялся,
-// старые подключения закрываются и поднимаются новые.
+// менеджер синхронизируется на месте, сохраняя привязанные реестры (sinks/drops).
 func Shared(cfg *config.Config) *Manager {
 	key := configKey(cfg)
 	sharedMu.Lock()
-	defer sharedMu.Unlock()
-	if shared != nil && sharedKey == key {
-		return shared
+	if shared == nil {
+		shared = newManager(cfg)
+		sharedKey = key
+		m := shared
+		sharedMu.Unlock()
+		return m
 	}
-	if shared != nil {
-		go shared.Close()
-	}
-	shared = newManager(cfg)
+	m := shared
+	changed := sharedKey != key
 	sharedKey = key
-	return shared
+	sharedMu.Unlock()
+	if changed {
+		m.Sync(cfg)
+	}
+	return m
+}
+
+// Sync приводит запущенные подключения менеджера в соответствие с cfg.MCP,
+// не трогая серверы с неизменной конфигурацией и не теряя sinks/drops.
+func (m *Manager) Sync(cfg *config.Config) {
+	want := map[string]config.MCPServer{}
+	if cfg != nil {
+		for k, v := range cfg.MCP {
+			want[k] = v
+		}
+	}
+	m.mu.Lock()
+	existing := make(map[string]config.MCPServer, len(m.servers))
+	for name, s := range m.servers {
+		existing[name] = s.cfg
+	}
+	m.mu.Unlock()
+
+	for name := range existing {
+		if _, ok := want[name]; !ok {
+			m.Remove(name)
+		}
+	}
+	for name, sc := range want {
+		prev, ok := existing[name]
+		if !ok || !sameServerConfig(prev, sc) {
+			m.Set(name, sc)
+		}
+	}
+}
+
+func sameServerConfig(a, b config.MCPServer) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return string(ab) == string(bb)
+}
+
+func sameConnectionConfig(a, b config.MCPServer) bool {
+	a.Load, b.Load = "", ""
+	return sameServerConfig(a, b)
 }
 
 // Shutdown закрывает общий менеджер (завершает stdio-серверы).
@@ -254,15 +299,31 @@ func transportOf(c config.MCPServer) string {
 	return "http"
 }
 
-// Set применяет новую настройку одного сервера на лету: старое подключение
-// закрывается, его инструменты пропадают из реестров, и, если сервер не
-// выключен, он подключается заново в фоне (там же меняется режим загрузки).
+// Set применяет новую настройку одного сервера на лету: если изменился только
+// режим загрузки (Load) у уже готового сервера, инструменты перерегистрируются
+// мгновенно без перезапуска процесса; иначе старое подключение закрывается,
+// инструменты пропадают и сервер подключается заново в фоне.
 func (m *Manager) Set(name string, sc config.MCPServer) {
 	m.mu.Lock()
 	s := m.servers[name]
 	if s == nil {
 		s = &server{name: name}
 		m.servers[name] = s
+	} else if s.state == StateReady && !sc.Disabled && sameConnectionConfig(s.cfg, sc) {
+		s.cfg = sc
+		newPolicy := Policy(sc.Load)
+		for _, t := range s.tools {
+			t.policy = newPolicy
+		}
+		readyTools := append([]*Tool(nil), s.tools...)
+		sinks := append([]func(*Tool){}, m.sinks...)
+		m.mu.Unlock()
+		for _, t := range readyTools {
+			for _, sink := range sinks {
+				sink(t)
+			}
+		}
+		return
 	}
 	s.gen++
 	old := s.session
@@ -303,19 +364,37 @@ func (m *Manager) Remove(name string) {
 // трогая остальные подключения.
 func Reconfigure(cfg *config.Config, name string) {
 	sharedMu.Lock()
-	m := shared
-	if m != nil {
+	if shared == nil {
+		shared = newManager(cfg)
 		sharedKey = configKey(cfg)
-	}
-	sharedMu.Unlock()
-	if m == nil {
+		sharedMu.Unlock()
 		return
 	}
+	m := shared
+	sharedKey = configKey(cfg)
+	sharedMu.Unlock()
 	if sc, ok := cfg.MCP[name]; ok {
 		m.Set(name, sc)
 	} else {
 		m.Remove(name)
 	}
+}
+
+// Reconnect принудительно переподключает сервер, даже если его конфиг не менялся.
+func Reconnect(cfg *config.Config, name string) {
+	m := Shared(cfg)
+	sc, ok := cfg.MCP[name]
+	if !ok {
+		m.Remove(name)
+		return
+	}
+	m.mu.Lock()
+	if s, exists := m.servers[name]; exists {
+		// Force full reconnect path in Set.
+		s.state = StateConnecting
+	}
+	m.mu.Unlock()
+	m.Set(name, sc)
 }
 
 func (m *Manager) fail(s *server, gen int, err error) {

@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -44,7 +43,8 @@ func NewAnthropic(apiKey, model, baseURL string) *Anthropic {
 		apiKey:  apiKey,
 		model:   model,
 		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 5 * time.Minute},
+		// стрим идёт всё время, пока модель пишет: лимит общий на весь ответ
+		client: &http.Client{Timeout: 15 * time.Minute},
 	}
 }
 
@@ -53,6 +53,7 @@ func (a *Anthropic) Name() string { return "anthropic" }
 type anthBlock struct {
 	Type      string         `json:"type"`
 	Text      string         `json:"text,omitempty"`
+	Thinking  string         `json:"thinking,omitempty"`
 	ID        string         `json:"id,omitempty"`
 	Name      string         `json:"name,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
@@ -117,11 +118,17 @@ func toAnthropicMessages(messages []Message) (system string, msgs []anthMessage)
 				blocks = append(blocks, anthBlock{Type: "text", Text: m.Content})
 			}
 			for _, tc := range m.ToolCalls {
+				input := tc.Arguments
+				if input == nil {
+					// вызов с неразобранными аргументами остаётся в истории: API
+					// ждёт объект, а не null
+					input = map[string]any{}
+				}
 				blocks = append(blocks, anthBlock{
 					Type:  "tool_use",
 					ID:    tc.ID,
 					Name:  tc.Name,
-					Input: tc.Arguments,
+					Input: input,
 				})
 			}
 			msgs = append(msgs, anthMessage{Role: "assistant", Content: blocks})
@@ -190,13 +197,13 @@ func (a *Anthropic) Chat(ctx context.Context, messages []Message, tools []ToolDe
 				a.noEffort = true
 				continue
 			}
-			return nil, fmt.Errorf("anthropic error %d: %s", resp.StatusCode, string(data))
+			return nil, APIError("anthropic", resp.StatusCode, data)
 		}
 		break
 	}
 	var ar anthResponse
 	if err := json.Unmarshal(data, &ar); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode response: %w (body: %s)", err, clipLine(string(data), 300))
 	}
 	out := &Response{
 		Stop:      ar.StopReason,
@@ -207,86 +214,45 @@ func (a *Anthropic) Chat(ctx context.Context, messages []Message, tools []ToolDe
 		switch block.Type {
 		case "text":
 			out.Content += block.Text
+		case "thinking":
+			if out.Reasoning != "" {
+				out.Reasoning += "\n"
+			}
+			out.Reasoning += block.Thinking
 		case "tool_use":
-			out.ToolCalls = append(out.ToolCalls, ToolCall{
-				ID:        block.ID,
-				Name:      block.Name,
-				Arguments: block.Input,
-			})
+			args := block.Input
+			if args == nil {
+				args = map[string]any{}
+			}
+			id := block.ID
+			if id == "" {
+				id = fmt.Sprintf("call_%d", len(out.ToolCalls))
+			}
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: id, Name: block.Name, Arguments: args})
 		}
 	}
+	out.Reasoning = strings.TrimSpace(out.Reasoning)
 	return out, nil
 }
 
-type anthStreamEvent struct {
-	Type  string `json:"type"`
-	Index int    `json:"index"`
-	Delta struct {
-		Type        string `json:"type"`
-		Text        string `json:"text"`
-		PartialJSON string `json:"partial_json"`
-	} `json:"delta"`
-	ContentBlock anthBlock `json:"content_block"`
-}
-
+// Stream delivers the reply as tokens and closes the channel; see StreamChat
+// in stream.go for the request itself.
 func (a *Anthropic) Stream(ctx context.Context, messages []Message, tools []ToolDef, out chan<- Token) error {
 	defer close(out)
-	system, msgs := toAnthropicMessages(messages)
-	body := anthRequest{
-		Model:        a.model,
-		System:       system,
-		Messages:     msgs,
-		Tools:        toAnthropicTools(tools),
-		MaxTokens:    16000,
-		Stream:       true,
-		OutputConfig: a.outputConfig(),
-	}
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", a.baseURL+"/v1/messages", bytes.NewReader(buf))
-	if err != nil {
-		return err
-	}
-	a.headers(req)
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := a.client.Do(req)
-	if err != nil {
-		out <- Token{Err: err}
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		data, _ := io.ReadAll(resp.Body)
-		err := fmt.Errorf("anthropic stream error %d: %s", resp.StatusCode, string(data))
-		out <- Token{Err: err}
-		return err
-	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
+	_, err := a.StreamChat(ctx, messages, tools, func(d Delta) {
+		switch {
+		case d.Text != "":
+			out <- Token{Text: d.Text}
+		case d.Reasoning != "":
+			out <- Token{Reasoning: d.Reasoning}
 		}
-		payload := strings.TrimPrefix(line, "data: ")
-		var ev anthStreamEvent
-		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-			continue
-		}
-		switch ev.Type {
-		case "content_block_delta":
-			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
-				out <- Token{Text: ev.Delta.Text}
-			}
-		case "message_stop":
-			out <- Token{Done: true}
-			return nil
-		}
+	})
+	if err != nil {
+		out <- Token{Err: err, Done: true}
+		return err
 	}
 	out <- Token{Done: true}
-	return scanner.Err()
+	return nil
 }
 
 func (a *Anthropic) Models(ctx context.Context) ([]string, error) {

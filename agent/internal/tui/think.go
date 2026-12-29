@@ -33,7 +33,21 @@ func (m *Model) handleThinkSlash(args []string) tea.Cmd {
 			m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Рассуждений пока не было: модель их не отдаёт или ещё не отвечала")})
 			return nil
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Рассуждения модели:\n") + m.lastReasoning})
+		// Expand the latest MsgThink block in place so the user sees it right in context.
+		expanded := false
+		for i := len(m.messages) - 1; i >= 0; i-- {
+			if m.messages[i].Kind == MsgThink {
+				m.messages[i].Expanded = true
+				m.messages[i].rendered = ""
+				expanded = true
+				break
+			}
+		}
+		if expanded {
+			m.refreshContent()
+		} else {
+			m.appendMsg(Message{Kind: MsgThink, Text: m.lastReasoning, Expanded: true})
+		}
 	case "default", "reset", "auto":
 		m.setThink("")
 	default:

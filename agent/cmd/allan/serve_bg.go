@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"github.com/keytron/allan/agent/internal/i18n"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,15 +123,15 @@ func logSince(path string, offset int64) string {
 		return ""
 	}
 	defer f.Close()
-	if _, err := f.Seek(offset, 0); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return ""
 	}
-	var sb strings.Builder
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		sb.WriteString(sc.Text() + "\n")
+	// Read bounded amount so a single long line never trips bufio.Scanner's 64KB cap.
+	b, err := io.ReadAll(io.LimitReader(f, 256*1024))
+	if err != nil {
+		return ""
 	}
-	return sb.String()
+	return string(b)
 }
 
 func serveStop() int {
@@ -147,6 +147,10 @@ func serveStop() int {
 	}
 	for i := 0; i < 50 && alive(pid); i++ {
 		time.Sleep(100 * time.Millisecond)
+	}
+	if alive(pid) {
+		fmt.Fprint(os.Stderr, i18n.F("процесс %d ещё не завершился после SIGTERM — pid-файл сохранён\n", pid))
+		return 1
 	}
 	if pidPath, _, err := servePaths(); err == nil {
 		_ = os.Remove(pidPath)
@@ -171,7 +175,7 @@ func serveLogs() int {
 	_, logPath, _ := servePaths()
 	out := tail(logPath, 60)
 	if out == "" {
-		fmt.Println("лог пуст: " + logPath)
+		fmt.Println(i18n.S("лог пуст: ") + logPath)
 		return 0
 	}
 	fmt.Print(out)

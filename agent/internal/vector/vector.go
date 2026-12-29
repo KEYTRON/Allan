@@ -28,12 +28,12 @@ type Store interface {
 // ChromaStore implements Store via ChromaDB v2 HTTP API.
 // Uses default tenant and database.
 type ChromaStore struct {
-	BaseURL    string
-	Tenant     string
-	Database   string
-	Prefix     string
-	client     *http.Client
-	collIDs    map[string]string
+	BaseURL  string
+	Tenant   string
+	Database string
+	Prefix   string
+	client   *http.Client
+	collIDs  map[string]string
 }
 
 func NewChroma(baseURL, prefix string) *ChromaStore {

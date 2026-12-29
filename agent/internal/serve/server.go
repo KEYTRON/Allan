@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -42,6 +43,7 @@ import (
 // Options configures the worker.
 type Options struct {
 	Addr     string
+	Listener net.Listener // optional pre-bound listener (avoids TOCTOU on port check)
 	Token    string
 	Version  string
 	MaxTurns int // how many sessions to keep before the oldest idle one is dropped
@@ -126,7 +128,13 @@ func (s *Server) Run(ctx context.Context) error {
 		_ = srv.Shutdown(shutdown)
 		s.closeAll()
 	}()
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	var err error
+	if s.opts.Listener != nil {
+		err = srv.Serve(s.opts.Listener)
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -196,7 +204,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"version":  s.opts.Version,
-		"pid":      1,
+		"pid":      os.Getpid(),
 		"sessions": total,
 		"busy":     busy,
 		"uptime":   time.Since(startedAt).Round(time.Second).String(),

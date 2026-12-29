@@ -212,7 +212,7 @@ func (m *Model) openPicker(p *picker) {
 func (m *Model) closePicker() {
 	m.picker = nil
 	m.textarea.SetValue("")
-	m.textarea.Placeholder = i18n.S(inputPlaceholder)
+	m.updateInputPlaceholder()
 	m.recalcLayout()
 }
 

@@ -37,6 +37,9 @@ type ToolCall struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
+	// RawArgs — аргументы, которые не оказались JSON-объектом: тогда
+	// Arguments пуст, а агент сообщает модели об ошибке вместо вызова.
+	RawArgs string `json:"-"`
 }
 
 type Response struct {

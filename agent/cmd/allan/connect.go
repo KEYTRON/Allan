@@ -36,28 +36,50 @@ const connectUsage = `allan connect — связать эту машину с KE
 func runConnect(args []string) int {
 	var serverURL, name, address string
 	var positional []string
+	takeOpt := func(flagName string, i *int) (string, bool) {
+		if v, ok := strings.CutPrefix(args[*i], flagName+"="); ok {
+			return v, true
+		}
+		if args[*i] == flagName {
+			if *i+1 >= len(args) {
+				fmt.Fprint(os.Stderr, i18n.F("флаг %s требует значение\n", flagName))
+				return "", false
+			}
+			*i++
+			return args[*i], true
+		}
+		return "", false
+	}
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--server":
-			if i+1 < len(args) {
-				serverURL = args[i+1]
-				i++
+		a := args[i]
+		switch {
+		case a == "--server" || strings.HasPrefix(a, "--server="):
+			v, ok := takeOpt("--server", &i)
+			if !ok {
+				return 2
 			}
-		case "--name":
-			if i+1 < len(args) {
-				name = args[i+1]
-				i++
+			serverURL = v
+		case a == "--name" || strings.HasPrefix(a, "--name="):
+			v, ok := takeOpt("--name", &i)
+			if !ok {
+				return 2
 			}
-		case "--address":
-			if i+1 < len(args) {
-				address = args[i+1]
-				i++
+			name = v
+		case a == "--address" || strings.HasPrefix(a, "--address="):
+			v, ok := takeOpt("--address", &i)
+			if !ok {
+				return 2
 			}
-		case "-h", "--help", "help":
+			address = v
+		case a == "-h" || a == "--help" || a == "help":
 			fmt.Print(i18n.F(connectUsage, link.DefaultServer))
 			return 0
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprint(os.Stderr, i18n.F("неизвестный флаг: %s\n", a))
+			fmt.Fprint(os.Stderr, i18n.F(connectUsage, link.DefaultServer))
+			return 2
 		default:
-			positional = append(positional, args[i])
+			positional = append(positional, a)
 		}
 	}
 
@@ -111,7 +133,7 @@ func connectPair(serverURL, code, name, address string) int {
 	base := link.ServerURL(serverURL)
 	if strings.TrimSpace(code) == "" {
 		fmt.Print(link.Instructions(base))
-		fmt.Print("Код со страницы: ")
+		fmt.Print(i18n.S("Код со страницы: "))
 		line, err := readLine()
 		fmt.Println()
 		if err != nil {

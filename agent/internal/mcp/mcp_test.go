@@ -163,3 +163,38 @@ func TestSetTogglesOneServer(t *testing.T) {
 		t.Fatalf("echo after re-enable: %v", err)
 	}
 }
+
+func TestSyncAddsServerAndChangesLoadWithoutRestart(t *testing.T) {
+	// Start empty (as when config.toml has no [mcp] servers yet), attach registry.
+	m := newManager(&config.Config{})
+	defer m.Close()
+	reg := tools.NewRegistry()
+	m.Attach(&sink{r: reg})
+
+	srv := config.MCPServer{Command: os.Args[0], Env: map[string]string{"ALLAN_MCP_TEST_SERVER": "1"}}
+	m.Sync(&config.Config{MCP: map[string]config.MCPServer{"dyn": srv}})
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, ok := reg.Get("mcp__dyn__echo"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dyn server did not appear via Sync: %+v", m.Status())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	sessBefore := m.servers["dyn"].session
+
+	// Changing only Load policy must update registry immediately without restarting the process.
+	srvDeferred := srv
+	srvDeferred.Load = "deferred"
+	m.Sync(&config.Config{MCP: map[string]config.MCPServer{"dyn": srvDeferred}})
+
+	if m.servers["dyn"].session != sessBefore {
+		t.Fatal("changing only Load policy should not restart the MCP server process")
+	}
+	if reg.IsActive("mcp__dyn__echo") {
+		t.Fatal("mcp__dyn__echo should now be deferred")
+	}
+}

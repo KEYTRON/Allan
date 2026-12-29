@@ -56,11 +56,20 @@ func (w *WriteFileTool) Run(ctx context.Context, params map[string]any) (string,
 	}
 	switch mode {
 	case "create":
-		if _, err := os.Stat(full); err == nil {
-			return "", fmt.Errorf("file %s already exists (mode=create)", path)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		f, err := os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				return "", fmt.Errorf("file %s already exists (mode=create)", path)
+			}
 			return "", err
+		}
+		_, werr := f.WriteString(content)
+		cerr := f.Close()
+		if werr != nil {
+			return "", werr
+		}
+		if cerr != nil {
+			return "", cerr
 		}
 	case "overwrite":
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {

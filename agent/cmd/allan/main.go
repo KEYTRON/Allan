@@ -31,7 +31,7 @@ func scanLangFlag(args []string) string {
 	return ""
 }
 
-var version = "0.4.14"
+var version = "0.4.15"
 
 // resumeFlag accepts both "allan --resume" and "allan --resume <id>" (also
 // "allan --resume=<id>"). Go's flag package cannot do that with a plain Bool:
@@ -88,6 +88,12 @@ func main() {
 	flag.Usage = printUsage
 	flag.Parse()
 
+	mcp.Version = version
+	if *flVersion {
+		fmt.Printf("allan %s\n", version)
+		return
+	}
+
 	// Everything from the first non-flag word onwards belongs to a subcommand:
 	// both `allan key set openrouter` and `allan --lang en serve` must work.
 	args := flag.Args()
@@ -118,12 +124,6 @@ func main() {
 		resumeID = strings.TrimSpace(args[0])
 	}
 
-	mcp.Version = version
-	if *flVersion {
-		fmt.Printf("allan %s\n", version)
-		return
-	}
-
 	ctx := context.Background()
 	rt, err := bootstrap.Build(ctx, bootstrap.Options{
 		Workspace:      *flWorkspace,
@@ -138,7 +138,7 @@ func main() {
 	}
 	if rt.Created {
 		path, _ := config.ConfigPath()
-		fmt.Printf("Создан дефолтный конфиг: %s\n", path)
+		fmt.Print(i18n.F("Создан дефолтный конфиг: %s\n", path))
 	}
 	startedAt := time.Now()
 	model := tui.New(rt.Cfg, rt.Agent, rt.Workspace, version)
@@ -151,8 +151,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "--resume: %v\n", err)
 		} else {
 			model.Restore(msgs)
-			fmt.Printf("Продолжена сессия %s: сообщений %d, модель %s/%s\n",
-				rt.Agent.SessionID, len(msgs), rt.Cfg.Backend.Type, rt.Cfg.Backend.Model)
+			fmt.Print(i18n.F("Продолжена сессия %s: сообщений %d, модель %s/%s\n",
+				rt.Agent.SessionID, len(msgs), rt.Cfg.Backend.Type, rt.Cfg.Backend.Model))
 		}
 	}
 	if err := tui.Run(model); err != nil {
@@ -168,11 +168,11 @@ func main() {
 func printSummary(ag *agent.Agent, started time.Time) {
 	dur := time.Since(started).Round(time.Second)
 	fmt.Println()
-	fmt.Printf("◆ allan · сессия завершена за %s\n", dur)
-	fmt.Printf("  модель       %s/%s\n", ag.Cfg.Backend.Type, ag.Cfg.Backend.Model)
-	fmt.Printf("  инструменты  %d (✓ %d  ✗ %d)\n", ag.Stats.ToolCalls, ag.Stats.SuccessCalls, ag.Stats.FailedCalls)
-	fmt.Printf("  токены       %d вход · %d выход\n", ag.Stats.TokensIn, ag.Stats.TokensOut)
-	fmt.Printf("  сессия       %s (продолжить: allan --resume %s)\n", ag.SessionID, ag.SessionID)
+	fmt.Print(i18n.F("◆ allan · сессия завершена за %s\n", dur))
+	fmt.Print(i18n.F("  модель       %s/%s\n", ag.Cfg.Backend.Type, ag.Cfg.Backend.Model))
+	fmt.Print(i18n.F("  инструменты  %d (✓ %d  ✗ %d)\n", ag.Stats.ToolCalls, ag.Stats.SuccessCalls, ag.Stats.FailedCalls))
+	fmt.Print(i18n.F("  токены       %d вход · %d выход\n", ag.Stats.TokensIn, ag.Stats.TokensOut))
+	fmt.Print(i18n.F("  сессия       %s (продолжить: allan --resume %s)\n", ag.SessionID, ag.SessionID))
 }
 
 func printUsage() {
@@ -200,6 +200,7 @@ const usageText = `Allan %s — автономный агент в термин�
   --backend <провайдер>  провайдер на этот запуск: ollama, openrouter, opencode, ...
   --workspace <папка>    рабочая папка агента (по умолчанию текущая)
   --resume [id]          продолжить последнюю сессию или конкретную по id
+  --lang <ru|en|de>      язык интерфейса
   --no-memory            не читать и не писать память
   --version              показать версию
 
@@ -208,7 +209,7 @@ const usageText = `Allan %s — автономный агент в термин�
   локальные  ollama, llamacpp, lmstudio (без ключа, находятся автоматически)
 
 Внутри TUI: /help — команды, /model — выбрать модель, /api — ключи и эндпоинты,
-/connect — связать машину с KEYTRON Prime.
+/connect — связать машину с KEYTRON Prime, /lang — язык интерфейса.
 
 Файлы:
   ~/.allan/config.toml   настройки (без ключей)

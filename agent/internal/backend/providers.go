@@ -29,6 +29,7 @@ var ProviderPresets = map[string]ProviderPreset{
 	"gemini":       {Type: "openai", BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", Help: "Google Gemini через OpenAI-совместимый API; ключ из AI Studio"},
 	"perplexity":   {Type: "openai", BaseURL: "https://api.perplexity.ai", Help: "Perplexity Sonar: ответы с поиском в интернете; списка моделей в API нет — /model perplexity/sonar (или sonar-pro, sonar-reasoning-pro)"},
 	"liquid":       {Type: "openai", BaseURL: "https://api.liquid.ai/openai/v1", Help: "Liquid AI (модели LFM)"},
+	"morph":        {Type: "openai", BaseURL: "https://api.morphllm.com/v1", Help: "MorphLLM (morphllm.com): кодовые open-weight модели + опциональные Fast Apply и Compact"},
 	"keytron":      {Type: "openai", BaseURL: "https://keytron-prime.org/api/ai/v1", Help: "KEYTRON Prime: модели сайта и ваши BYOK-ключи одним ключом kp-… (профиль → AI), расход виден на сайте"},
 	"ollama":       {Type: "ollama", BaseURL: "http://localhost:11434/v1", Help: "локальный Ollama", Local: true},
 	"llamacpp":     {Type: "llamacpp", BaseURL: "http://localhost:8080/v1", Help: "локальный llama.cpp server", Local: true},
@@ -50,6 +51,8 @@ var providerAliases = map[string]string{
 	"google":        "gemini",
 	"pplx":          "perplexity",
 	"lfm":           "liquid",
+	"morphllm":      "morph",
+	"morph-ai":      "morph",
 }
 
 func NormalizeProvider(name string) string {

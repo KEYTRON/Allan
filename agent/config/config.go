@@ -129,10 +129,44 @@ type MemoryConfig struct {
 type ToolsConfig struct {
 	Shell ShellToolConfig `toml:"shell"`
 	SSH   SSHToolConfig   `toml:"ssh"`
+	// Morph — опциональная интеграция со спецмоделями MorphLLM (Fast Apply, Compact).
+	Morph MorphToolConfig `toml:"morph,omitempty"`
 	// MCPAutoTokens — порог для MCP-серверов с load = "auto": если их схемы
 	// вместе тяжелее (оценка в токенах), модель видит только каталог и
 	// подгружает нужное сама. 0 — 4000, -1 — всегда показывать всё.
 	MCPAutoTokens int `toml:"mcp_auto_tokens,omitempty"`
+	// Web — веб-поиск через шлюз KEYTRON Prime: инструмент web_search и /web.
+	Web WebConfig `toml:"web,omitempty"`
+}
+
+// DefaultWebEngine is the self-hosted SearXNG of the gateway: it costs
+// nothing, unlike Brave, which bills per request after the free credit.
+const DefaultWebEngine = "searxng"
+
+// DefaultWebLimit is how many results one search returns.
+const DefaultWebLimit = 5
+
+// WebConfig configures the web_search tool and the /web command. Search goes
+// through the KEYTRON Prime gateway, so it needs a keytron key.
+type WebConfig struct {
+	// Disabled turns the automatic tool off; an explicit "/web <query>" still
+	// searches. Off means on, so a missing section keeps the default.
+	Disabled bool `toml:"disabled,omitempty"`
+	// Engine is the default engine: searxng (own server, free), brave, both,
+	// ygg, all or auto. The free engines can still be picked per call.
+	Engine string `toml:"engine,omitempty"`
+	// Limit is the number of results one search returns (1..20).
+	Limit int `toml:"limit,omitempty"`
+}
+
+// MorphToolConfig toggles optional MorphLLM specialized helpers (off by default).
+type MorphToolConfig struct {
+	// FastApply registers the fast_apply tool when a morph API key is available.
+	FastApply bool `toml:"fast_apply,omitempty"`
+	// Compact routes /compact through Morph's /v1/compact (morph-compactor) when available.
+	Compact bool `toml:"compact,omitempty"`
+	// ApplyModel overrides the Fast Apply model (default "morph-v3-fast").
+	ApplyModel string `toml:"apply_model,omitempty"`
 }
 
 type ShellToolConfig struct {
@@ -205,6 +239,10 @@ func Default() *Config {
 				Enabled:          true,
 				KnownHostsStrict: true,
 				DefaultTimeout:   30,
+			},
+			Web: WebConfig{
+				Engine: DefaultWebEngine,
+				Limit:  DefaultWebLimit,
 			},
 		},
 	}
@@ -366,6 +404,11 @@ func (c *Config) addKeytron() {
 func Save(cfg *Config) error {
 	path, err := ConfigPath()
 	if err != nil {
+		return err
+	}
+	// Load creates the directory; a Save that comes first (tests, tools built
+	// on the config) must not fail for lack of it.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	// Encode a copy without keys: secrets live only in cfg.Secrets.

@@ -27,7 +27,10 @@ import (
 
 // bubbles/textarea draws the cursor over the placeholder's first byte,
 // which garbles a leading Cyrillic letter, so it starts with ASCII.
-const inputPlaceholder = "/ — команды, или просто напишите задачу"
+const (
+	inputPlaceholder     = "/ — команды, или просто напишите задачу"
+	inputBusyPlaceholder = "Enter — в очередь · Alt+Enter — перебить · Esc — стоп"
+)
 
 type FocusMode int
 
@@ -57,6 +60,7 @@ type Model struct {
 	popupSelected  int
 	popupNavigated bool // arrows were used, so Enter takes the highlighted item
 	picker         *picker
+	overlay        *overlay
 	cancelRun      context.CancelFunc
 	thinkingLabel  string
 	lastReasoning  string    // последние рассуждения модели: /think show
@@ -87,6 +91,29 @@ type Model struct {
 	spinner       spinner.Model
 	startedAt     time.Time
 	voice         *VoiceHub
+
+	// Live UX state: message queue & interrupt while busy, expand/collapse blocks,
+	// and dynamic MCP config reload tracking.
+	queue         []string
+	expandAll     bool
+	userCanceled  bool
+	interruptNext string
+	runningTools  int
+	mcpConfigMod  time.Time
+
+	// Live blocks: the reply and its reasoning are painted while the model
+	// writes them (see stream.go), at most once per liveFrame.
+	liveIdx      int // block being written, -1 when none
+	liveKind     MsgKind
+	liveDirty    bool
+	liveAt       time.Time
+	liveFlush    bool
+	eventAt      time.Time // last event of the current run
+	answerAt     time.Time // final answer seen; the run may still be housekeeping
+	housekeeping bool      // answer is in, only background work is left
+	// pendingThink is the reasoning block that was streamed and now waits for
+	// its "reasoning" event (full text and duration), -1 when none.
+	pendingThink int
 }
 
 type modelChoice struct {
@@ -126,15 +153,17 @@ func New(cfg *config.Config, ag *agent.Agent, workspace, version string) *Model 
 	sp := spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(StyleDotAllan))
 
 	m := &Model{
-		Cfg:       cfg,
-		Ag:        ag,
-		Workspace: workspace,
-		Version:   version,
-		textarea:  ta,
-		viewport:  vp,
-		spinner:   sp,
-		startedAt: time.Now(),
-		voice:     newVoiceHub(),
+		Cfg:          cfg,
+		Ag:           ag,
+		Workspace:    workspace,
+		Version:      version,
+		textarea:     ta,
+		viewport:     vp,
+		spinner:      sp,
+		startedAt:    time.Now(),
+		voice:        newVoiceHub(),
+		liveIdx:      -1,
+		pendingThink: -1,
 	}
 	m.welcome()
 	return m
@@ -159,6 +188,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recalcLayout()
 		return m, cmd
 	}
+	if cmd, handled := m.handleStreamMsg(msg); handled {
+		return m, cmd
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -166,6 +198,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.recalcLayout()
 	case tea.MouseMsg:
+		if m.overlay != nil {
+			if msg.Action == tea.MouseActionPress {
+				switch msg.Button {
+				case tea.MouseButtonWheelUp:
+					m.overlayScroll(-3)
+				case tea.MouseButtonWheelDown:
+					m.overlayScroll(3)
+				}
+			}
+			m.recalcLayout()
+			return m, nil
+		}
 		if m.picker != nil {
 			// the wheel scrolls the list, not the chat behind it
 			if msg.Action == tea.MouseActionPress {
@@ -178,6 +222,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.recalcLayout()
 			return m, nil
+		}
+		if m.popupOpen && len(m.popupItems) > 0 {
+			if msg.Action == tea.MouseActionPress {
+				switch msg.Button {
+				case tea.MouseButtonWheelUp:
+					m.popupSelected = (m.popupSelected - 1 + len(m.popupItems)) % len(m.popupItems)
+					m.popupNavigated = true
+					m.recalcLayout()
+					return m, nil
+				case tea.MouseButtonWheelDown:
+					m.popupSelected = (m.popupSelected + 1) % len(m.popupItems)
+					m.popupNavigated = true
+					m.recalcLayout()
+					return m, nil
+				}
+			}
 		}
 	case tea.KeyMsg:
 		if isMouseGarbage(msg) {
@@ -196,23 +256,67 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusBalanceMsg:
 		m.statusBalance = msg.text
 	case usageMsg:
-		m.appendMsg(Message{Kind: MsgSys, Text: m.renderUsage(msg)})
+		if m.overlay != nil && m.overlay.id == "usage" {
+			m.overlay.body = m.renderUsagePanel(&msg)
+			m.recalcLayout()
+		} else {
+			m.openOverlay("usage", i18n.S("Расход и контекст"), m.renderUsagePanel(&msg), func() tea.Cmd {
+				return m.openUsageOverlay()
+			})
+		}
 	case compactDoneMsg:
+		m.resetLive()
 		m.thinking = false
 		m.endTurnUsage()
+		m.updateInputPlaceholder()
+		if m.cancelRun != nil {
+			m.cancelRun()
+			m.cancelRun = nil
+		}
 		if msg.err != nil {
 			m.appendMsg(Message{Kind: MsgError, Text: "/compact: " + humanError(msg.err.Error())})
-		} else {
-			m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("История сжата. Модель дальше видит эту сводку:")})
-			m.appendMsg(Message{Kind: MsgAllan, Text: msg.summary, Meta: m.turnMeta()})
+		} else if msg.res != nil {
+			m.appendMsg(Message{
+				Kind:     MsgCompact,
+				Text:     msg.res.Summary,
+				Meta:     m.turnMeta(),
+				Expanded: m.expandAll,
+				Compact: &CompactInfo{
+					BeforeMsgs:    msg.res.BeforeMsgs,
+					AfterMsgs:     msg.res.AfterMsgs,
+					CompactedMsgs: msg.res.CompactedMsgs,
+					KeptTail:      msg.res.KeptTail,
+					BeforeTokens:  msg.res.BeforeTokens,
+					AfterTokens:   msg.res.AfterTokens,
+					UsedMorph:     msg.res.UsedMorph,
+					Duration:      msg.res.Duration,
+				},
+			})
+		}
+		if cmd := m.drainNextPending(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	case houseCheckMsg:
+		if m.thinking && m.liveIdx < 0 && !m.eventAt.After(m.answerAt) && !m.answerAt.IsZero() {
+			// The reply is complete and nothing followed it: only background
+			// bookkeeping is left, so the input is free again.
+			m.housekeeping = true
+			m.updateInputPlaceholder()
+			m.recalcLayout()
 		}
 	case agentDoneMsg:
+		m.resetLive()
 		m.thinking = false
+		m.runningTools = 0
 		m.endTurnUsage()
+		m.updateInputPlaceholder()
 		cmds = append(cmds, m.refreshBalance(false))
 		if m.cancelRun != nil {
 			m.cancelRun()
 			m.cancelRun = nil
+		}
+		if cmd := m.drainNextPending(); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 		m.recalcLayout()
 	case tickMsg:
@@ -226,7 +330,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if !m.thinking && m.focus == FocusTUI {
+	if m.overlay == nil && m.focus == FocusTUI {
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
 		cmds = append(cmds, cmd)
@@ -246,6 +350,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // handleKey processes navigation and submit keys. consumed=false passes the
 // key on to the input box.
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
+	if m.overlay != nil {
+		return m.overlayKey(msg)
+	}
 	if msg.Type == tea.KeyCtrlC {
 		if m.voice != nil && m.voice.State == VoiceRecording {
 			return m.stopVoiceRecording(true), true
@@ -268,9 +375,32 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	if cmd, consumed := m.handleVoiceKey(msg); consumed {
 		return cmd, true
 	}
-	if msg.Type == tea.KeyEsc && m.thinking && m.cancelRun != nil {
+	if msg.Type == tea.KeyCtrlO {
+		m.toggleExpandAll()
+		return nil, true
+	}
+	if msg.Type == tea.KeyCtrlE && m.picker == nil {
+		m.openInspectPicker()
+		return nil, true
+	}
+	if msg.Type == tea.KeyEsc && m.housekeeping && m.cancelRun != nil && m.picker == nil && !m.popupOpen {
+		// The reply is in; only background bookkeeping is left. Drop it without
+		// any "stopped" noise and hand the input back.
+		m.housekeeping = false
 		m.cancelRun()
-		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Остановлено")})
+		m.updateInputPlaceholder()
+		return nil, true
+	}
+	if msg.Type == tea.KeyEsc && m.thinking && m.cancelRun != nil && m.picker == nil && !m.popupOpen {
+		m.userCanceled = true
+		m.interruptNext = ""
+		m.Ag.ClearSteers()
+		m.cancelRun()
+		if len(m.queue) > 0 {
+			m.appendMsg(Message{Kind: MsgWarn, Text: i18n.F("Остановлено (очередь из %d сообщ. на паузе: ↑ — вернуть, /queue clear — очистить)", len(m.queue))})
+		} else {
+			m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Остановлено")})
+		}
 		return nil, true
 	}
 	if m.picker != nil {
@@ -295,24 +425,32 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			}
 			return nil, true
 		}
-	case tea.KeyUp, tea.KeyShiftTab:
-		if m.popupOpen {
+	case tea.KeyUp, tea.KeyShiftTab, tea.KeyCtrlP:
+		if m.popupOpen && len(m.popupItems) > 0 {
 			m.popupSelected = (m.popupSelected - 1 + len(m.popupItems)) % len(m.popupItems)
 			m.popupNavigated = true
 			return nil, true
 		}
-		if msg.Type == tea.KeyUp && !m.thinking && len(m.history) > 0 && m.historyIdx > 0 {
+		if msg.Type == tea.KeyUp && m.textarea.Value() == "" && len(m.queue) > 0 {
+			// Pop the latest queued message back into the input box for editing.
+			last := m.queue[len(m.queue)-1]
+			m.queue = m.queue[:len(m.queue)-1]
+			m.textarea.SetValue(last)
+			m.textarea.CursorEnd()
+			return nil, true
+		}
+		if msg.Type == tea.KeyUp && len(m.history) > 0 && m.historyIdx > 0 {
 			m.historyIdx--
 			m.textarea.SetValue(m.history[m.historyIdx])
 			return nil, true
 		}
-	case tea.KeyDown:
-		if m.popupOpen {
+	case tea.KeyDown, tea.KeyCtrlN:
+		if m.popupOpen && len(m.popupItems) > 0 {
 			m.popupSelected = (m.popupSelected + 1) % len(m.popupItems)
 			m.popupNavigated = true
 			return nil, true
 		}
-		if !m.thinking && len(m.history) > 0 && m.historyIdx < len(m.history) {
+		if msg.Type == tea.KeyDown && len(m.history) > 0 && m.historyIdx < len(m.history) {
 			m.historyIdx++
 			if m.historyIdx == len(m.history) {
 				m.textarea.SetValue("")
@@ -321,10 +459,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			}
 			return nil, true
 		}
-	case tea.KeyEnter:
-		if m.thinking {
+	case tea.KeyPgUp:
+		if m.popupOpen && len(m.popupItems) > 0 {
+			m.popupSelected = maxInt(0, m.popupSelected-m.popupLimit())
+			m.popupNavigated = true
 			return nil, true
 		}
+	case tea.KeyPgDown:
+		if m.popupOpen && len(m.popupItems) > 0 {
+			m.popupSelected = minInt(len(m.popupItems)-1, m.popupSelected+m.popupLimit())
+			m.popupNavigated = true
+			return nil, true
+		}
+	case tea.KeyEnter:
 		val := normalizeSpaces(strings.TrimSpace(m.textarea.Value()))
 		if m.popupOpen && len(m.popupItems) > 0 {
 			item := m.popupItems[m.popupSelected]
@@ -348,6 +495,42 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		m.popupNavigated = false
 		m.history = append(m.history, redactSensitiveInput(val))
 		m.historyIdx = len(m.history)
+
+		// Explicit interrupt via Alt+Enter or `/now <text>`.
+		steerNow := msg.Alt
+		if rest, ok := strings.CutPrefix(val, "/now "); ok {
+			val = strings.TrimSpace(rest)
+			steerNow = true
+			if val == "" {
+				return nil, true
+			}
+		}
+		if m.thinking {
+			if isSafeWhileBusy(val) {
+				return m.submit(val), true
+			}
+			if m.housekeeping {
+				// The reply is in and only bookkeeping is still running: drop
+				// it and go on with this message right away.
+				m.interruptNext = val
+				m.userCanceled = false
+				m.housekeeping = false
+				if m.cancelRun != nil {
+					m.cancelRun()
+				}
+				return nil, true
+			}
+			if steerNow {
+				return m.interruptOrSteer(val), true
+			}
+			if m.runningTools > 0 {
+				// A tool is running: a plain Enter is a correction the model
+				// sees the moment the tool returns, not a request for later.
+				return m.steerMsg(val), true
+			}
+			m.queue = append(m.queue, val)
+			return nil, true
+		}
 		return m.submit(val), true
 	}
 	return nil, false
@@ -360,8 +543,11 @@ func (m *Model) insertCompletion(item SlashCommand) {
 	}
 	m.textarea.SetValue(insert)
 	m.textarea.CursorEnd()
-	m.popupOpen = false
+	m.popupSelected = 0
 	m.popupNavigated = false
+	// Re-open subcommand completions immediately when the inserted command has them
+	// (e.g. "/memory ", "/mcp ", "/api ", "/lang ", "/think ").
+	m.updatePopup()
 }
 
 // isPartialCommand reports that the user typed only the start of a top-level
@@ -386,7 +572,7 @@ func normalizeSpaces(s string) string {
 }
 
 func (m *Model) updatePopup() {
-	if m.thinking || m.picker != nil {
+	if m.picker != nil || m.overlay != nil {
 		m.popupOpen = false
 		return
 	}
@@ -420,6 +606,69 @@ func (m *Model) completionsFor(input string) []SlashCommand {
 	}
 	if strings.HasPrefix(input, "/voice ") {
 		return m.voiceCompletions(input)
+	}
+	if strings.HasPrefix(input, "/lang ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/lang"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "ru", Help: "Русский", Insert: "/lang ru"},
+			{Name: "en", Help: "English", Insert: "/lang en"},
+			{Name: "de", Help: "Deutsch", Insert: "/lang de"},
+		})
+	}
+	if strings.HasPrefix(input, "/memory ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/memory"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "facts", Help: i18n.S("показать сохранённые факты"), Insert: "/memory facts"},
+			{Name: "add", Help: i18n.S("запомнить факт"), Insert: "/memory add "},
+			{Name: "search", Help: i18n.S("поиск по фактам"), Insert: "/memory search "},
+			{Name: "del", Help: i18n.S("удалить факт по id"), Insert: "/memory del "},
+		})
+	}
+	if strings.HasPrefix(input, "/mcp ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/mcp"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "list", Help: i18n.S("состояние серверов текстом"), Insert: "/mcp list"},
+			{Name: "reload", Help: i18n.S("перечитать config.toml без перезапуска"), Insert: "/mcp reload"},
+			{Name: "add", Help: i18n.S("добавить MCP-сервер на лету"), Insert: "/mcp add "},
+		})
+	}
+	if strings.HasPrefix(input, "/think ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/think"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "show", Help: i18n.S("развернуть последние рассуждения"), Insert: "/think show"},
+			{Name: "default", Help: i18n.S("как решит провайдер (параметр не передаётся)"), Insert: "/think default"},
+			{Name: "off", Help: i18n.S("не размышлять, где модель это позволяет (у Claude — минимум)"), Insert: "/think off"},
+			{Name: "low", Help: i18n.S("коротко: быстрее и дешевле"), Insert: "/think low"},
+			{Name: "medium", Help: i18n.S("обычная глубина"), Insert: "/think medium"},
+			{Name: "high", Help: i18n.S("глубоко: дольше и дороже"), Insert: "/think high"},
+			{Name: "max", Help: i18n.S("максимум, что умеет модель"), Insert: "/think max"},
+		})
+	}
+	if strings.HasPrefix(input, "/skills ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/skills"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "show", Help: i18n.S("показать навык по id"), Insert: "/skills show "},
+			{Name: "delete", Help: i18n.S("удалить навык по id"), Insert: "/skills delete "},
+			{Name: "export", Help: i18n.S("экспорт навыков в JSON"), Insert: "/skills export"},
+		})
+	}
+	if strings.HasPrefix(input, "/web engine ") {
+		return filterCompletions(strings.TrimSpace(strings.TrimPrefix(input, "/web engine")), webEngineCompletions())
+	}
+	if strings.HasPrefix(input, "/web ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/web"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "on", Help: i18n.S("включить инструмент web_search"), Insert: "/web on"},
+			{Name: "off", Help: i18n.S("выключить автоматический поиск — /web <запрос> остаётся"), Insert: "/web off"},
+			{Name: "engine", Help: i18n.S("движок по умолчанию"), Insert: "/web engine "},
+			{Name: "limit", Help: i18n.S("сколько результатов возвращать (1..20)"), Insert: "/web limit "},
+		})
+	}
+	if strings.HasPrefix(input, "/queue ") {
+		prefix := strings.TrimSpace(strings.TrimPrefix(input, "/queue"))
+		return filterCompletions(prefix, []SlashCommand{
+			{Name: "clear", Help: i18n.S("очистить очередь сообщений"), Insert: "/queue clear"},
+		})
 	}
 	return nil
 }
@@ -487,11 +736,12 @@ func (m *Model) modelCompletions(input string) []SlashCommand {
 }
 
 func (m *Model) submit(input string) tea.Cmd {
-	m.appendMsg(Message{Kind: MsgYou, Text: redactSensitiveInput(input)})
-
 	if strings.HasPrefix(input, "/") {
+		// Slash commands stay out of the conversation transcript so browsing
+		// /help, /usage, /model, /mcp, /lang etc. never clutters the chat.
 		return m.handleSlash(input)
 	}
+	m.appendMsg(Message{Kind: MsgYou, Text: redactSensitiveInput(input)})
 	m.turnInput = input
 	m.interrupted = false
 	return m.startTurn(func(ctx context.Context, events chan agent.Event) {
@@ -514,15 +764,80 @@ func (m *Model) retryLast(reason string) tea.Cmd {
 	})
 }
 
+func (m *Model) updateInputPlaceholder() {
+	if m.picker != nil {
+		return
+	}
+	if m.thinking && !m.housekeeping {
+		m.textarea.Placeholder = i18n.S(inputBusyPlaceholder)
+	} else {
+		m.textarea.Placeholder = i18n.S(inputPlaceholder)
+	}
+}
+
+// steerMsg injects a correction into the running turn: the model sees it as
+// soon as the tool that is executing now returns.
+func (m *Model) steerMsg(text string) tea.Cmd {
+	m.Ag.Steer(text)
+	m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("⚡ Уточнение передано — агент учтёт его сразу после текущего инструмента.")})
+	return nil
+}
+
+// interruptOrSteer handles Alt+Enter / `/now` while the agent is busy:
+//   - If a tool is currently executing, it injects a steering message into the
+//     active ReAct loop so the model sees it right after the tool returns.
+//   - Otherwise (waiting on the model), it cancels the current request — what
+//     was already written stays on screen — and immediately starts a new turn
+//     with the user's message.
+func (m *Model) interruptOrSteer(text string) tea.Cmd {
+	if m.runningTools > 0 {
+		return m.steerMsg(text)
+	}
+	m.interruptNext = text
+	m.userCanceled = false
+	m.housekeeping = false
+	if m.cancelRun != nil {
+		m.cancelRun()
+	}
+	m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("⚡ Перебиваю текущий запрос…")})
+	return nil
+}
+
+// drainNextPending starts an interrupt message or the next queued message once
+// the previous turn finishes.
+func (m *Model) drainNextPending() tea.Cmd {
+	if m.interruptNext != "" {
+		next := m.interruptNext
+		m.interruptNext = ""
+		return m.submit(next)
+	}
+	if !m.userCanceled && len(m.queue) > 0 {
+		next := m.queue[0]
+		m.queue = m.queue[1:]
+		return m.submit(next)
+	}
+	return nil
+}
+
 func (m *Model) startTurn(run func(ctx context.Context, events chan agent.Event)) tea.Cmd {
+	// Pick up any MCP edits made to config.toml outside the TUI without restarting.
+	m.syncMCPFromDisk(false)
 	m.thinking = true
+	m.userCanceled = false
+	m.runningTools = 0
 	m.thinkingSince = time.Now()
 	m.thinkingLabel = i18n.S("Allan думает")
 	m.turnTokens = m.Ag.Stats.TokensIn + m.Ag.Stats.TokensOut
 	m.turnModel = m.Cfg.Backend.Model
+	m.housekeeping = false
+	m.answerAt = time.Time{}
+	m.eventAt = time.Now()
+	m.liveAt = time.Time{} // the first piece is painted at once
+	m.pendingThink = -1
 	m.beginTurnUsage()
+	m.updateInputPlaceholder()
 	m.recalcLayout()
-	events := make(chan agent.Event, 32)
+	events := make(chan agent.Event, 256)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelRun = cancel
 	go run(ctx, events)
@@ -561,21 +876,34 @@ func (m *Model) drainEvents(events <-chan agent.Event) {
 
 func (m *Model) handleAgentEvent(ev agent.Event) tea.Cmd {
 	var cmd tea.Cmd
+	m.eventAt = time.Now()
 	switch ev.Kind {
+	case "text_delta":
+		return m.liveAppend(MsgAllan, ev.Text)
+	case "reasoning_delta":
+		return m.liveAppend(MsgThink, ev.Text)
 	case "tool_call":
+		// the model said what it was going to do: that text is complete now
+		m.finalizeLive()
+		m.runningTools++
 		args, _ := json.Marshal(ev.Args)
 		m.appendMsg(Message{
-			Kind:   MsgToolBlock,
-			Tool:   ev.Tool,
-			Args:   string(args),
-			Status: "running",
-			Text:   "(running…)",
+			Kind:     MsgToolBlock,
+			Tool:     ev.Tool,
+			Args:     string(args),
+			Status:   "running",
+			Text:     "(running…)",
+			Expanded: m.expandAll,
 		})
 	case "tool_result":
+		if m.runningTools > 0 {
+			m.runningTools--
+		}
 		// Update last tool block
 		for i := len(m.messages) - 1; i >= 0; i-- {
 			if m.messages[i].Kind == MsgToolBlock && m.messages[i].Tool == ev.Tool && m.messages[i].Status == "running" {
 				m.messages[i].Text = ev.Result
+				m.messages[i].Duration = ev.Duration
 				m.messages[i].rendered = ""
 				if ev.IsError {
 					m.messages[i].Status = "error"
@@ -585,28 +913,57 @@ func (m *Model) handleAgentEvent(ev agent.Event) tea.Cmd {
 				break
 			}
 		}
+	case "steer":
+		m.finalizeLive()
+		if ev.Text != "" {
+			m.appendMsg(Message{Kind: MsgYou, Text: "⚡ " + ev.Text})
+		}
 	case "reasoning":
+		// the reasoning is complete: the block that was streamed gets its
+		// final text and duration; a backend without streaming gets a block
+		if m.pendingThink >= 0 && m.pendingThink < len(m.messages) && m.messages[m.pendingThink].Kind == MsgThink {
+			th := &m.messages[m.pendingThink]
+			th.Text, th.Duration, th.rendered = ev.Text, ev.Duration, ""
+		} else if ev.Text != "" {
+			m.appendMsg(Message{Kind: MsgThink, Text: ev.Text, Duration: ev.Duration, Expanded: m.expandAll})
+		}
+		m.pendingThink = -1
 		if ev.Text != "" {
 			m.lastReasoning = ev.Text
-			m.appendMsg(Message{Kind: MsgThink, Text: ev.Text})
 		}
 	case "final":
-		if ev.Text != "" {
+		if live := m.liveBlock(); live != nil && m.liveKind == MsgAllan {
+			live.Text, live.Meta = ev.Text, m.turnMeta()
+			live.rendered = ""
+		} else if ev.Text != "" {
 			m.appendMsg(Message{Kind: MsgAllan, Text: ev.Text, Meta: m.turnMeta()})
+		}
+		m.finalizeLive()
+		if ev.Text != "" {
 			cmd = m.startVoiceTTS(ev.Text)
 		}
+		m.answerAt = time.Now()
+		cmd = tea.Batch(cmd, tea.Tick(housekeepingDelay, func(time.Time) tea.Msg { return houseCheckMsg{} }))
+	case "interrupted":
+		// Esc: what the model managed to write stays, marked as cut short
+		if live := m.liveBlock(); live != nil && m.liveKind == MsgAllan && strings.TrimSpace(live.Text) != "" {
+			live.Stopped = true
+		} else if strings.TrimSpace(ev.Text) != "" {
+			m.appendMsg(Message{Kind: MsgAllan, Text: ev.Text, Stopped: true})
+		}
+		m.finalizeLive()
 	case "warn":
 		if strings.Contains(ev.Text, "context canceled") {
-			break // the user pressed Esc; "Остановлено" is already shown
+			break // the user pressed Esc or interrupted; notice is already shown
 		}
 		text := humanError(ev.Text)
 		if strings.Contains(ev.Text, "402") && m.Cfg.Backend.Type == "ollama" {
-			text += "\nЭта облачная модель платная на вашем тарифе Ollama — выберите другую: /model"
+			text += "\n" + i18n.S("Эта облачная модель платная на вашем тарифе Ollama — выберите другую: /model")
 		}
 		m.appendMsg(Message{Kind: MsgWarn, Text: text})
 	case "skill_saved":
 		if ev.Skill != nil {
-			m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf("Навык сохранён: %q (/skills чтобы посмотреть)", ev.Skill.Name)})
+			m.appendMsg(Message{Kind: MsgSys, Text: i18n.F("Навык сохранён: %q (/skills чтобы посмотреть)", ev.Skill.Name)})
 		}
 	}
 	m.recalcLayout()
@@ -622,7 +979,7 @@ func (m *Model) handleSlash(input string) tea.Cmd {
 	args := parts[1:]
 	switch cmd {
 	case "/help":
-		m.appendMsg(Message{Kind: MsgSys, Text: helpText()})
+		m.openOverlay("help", i18n.S("Справка"), helpText(), nil)
 	case "/voice":
 		return m.handleVoiceSlash(args)
 	case "/quit", "/exit":
@@ -630,41 +987,55 @@ func (m *Model) handleSlash(input string) tea.Cmd {
 	case "/compact":
 		return m.startCompact()
 	case "/usage":
-		m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Считаю расход…")})
-		return m.fetchUsage()
+		return m.openUsageOverlay()
 	case "/mcp":
 		return m.handleMCPSlash(args)
 	case "/think":
 		return m.handleThinkSlash(args)
+	case "/web", "/search":
+		return m.handleWebSlash(args)
+	case "/inspect":
+		m.openInspectPicker()
+	case "/queue":
+		if len(args) > 0 && (args[0] == "clear" || args[0] == "rm") {
+			m.queue = nil
+			m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Очередь сообщений очищена.")})
+		} else if len(m.queue) == 0 {
+			m.openOverlay("queue", i18n.S("Очередь сообщений"), StyleMuted.Render(i18n.S("Очередь сообщений пуста.")), nil)
+		} else {
+			var sb strings.Builder
+			sb.WriteString(i18n.F("В очереди (%d):\n", len(m.queue)))
+			for i, q := range m.queue {
+				fmt.Fprintf(&sb, "  %d. %s\n", i+1, q)
+			}
+			sb.WriteString("\n" + StyleDim.Render(i18n.S("Очистить: /queue clear")))
+			m.openOverlay("queue", i18n.S("Очередь сообщений"), sb.String(), nil)
+		}
 	case "/clear":
 		m.messages = nil
+		m.queue = nil
 		m.Ag.ClearHistory()
 		m.welcome()
 	case "/tools":
 		var sb strings.Builder
 		for _, t := range m.Ag.Tools.List() {
-			sb.WriteString(fmt.Sprintf("• %s — %s\n", t.Name(), t.Description()))
+			sb.WriteString(fmt.Sprintf("• %s — %s\n", StyleKey.Render(t.Name()), StyleMuted.Render(t.Description())))
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: strings.TrimRight(sb.String(), "\n")})
+		m.openOverlay("tools", i18n.S("Доступные инструменты"), strings.TrimRight(sb.String(), "\n"), nil)
 	case "/config":
-		out := fmt.Sprintf("backend=%s model=%s workspace=%s\nmax_tool_calls=%d tool_timeout=%d scratchpad=%v",
+		out := fmt.Sprintf("backend=%s\nmodel=%s\nworkspace=%s\nmax_tool_calls=%d\ntool_timeout=%d\nscratchpad=%v\nmorph_fast_apply=%v\nmorph_compact=%v\nweb_search=%s",
 			m.Cfg.Backend.Type, m.Cfg.Backend.Model, m.Workspace,
-			m.Cfg.Agent.MaxToolCalls, m.Cfg.Agent.ToolTimeout, m.Cfg.Agent.ScratchpadEnabled)
-		m.appendMsg(Message{Kind: MsgSys, Text: out})
+			m.Cfg.Agent.MaxToolCalls, m.Cfg.Agent.ToolTimeout, m.Cfg.Agent.ScratchpadEnabled,
+			m.Cfg.Tools.Morph.FastApply, m.Cfg.Tools.Morph.Compact, m.webSummary())
+		m.openOverlay("config", i18n.S("Конфигурация"), StyleMuted.Render(out), nil)
 	case "/plan":
 		text := m.Ag.Scratch.Render()
 		if text == "" {
-			text = "(scratchpad пуст)"
+			text = i18n.S("(scratchpad пуст)")
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: text})
+		m.openOverlay("plan", i18n.S("План агента"), StyleMuted.Render(text), nil)
 	case "/memory":
-		if m.Ag.Memory == nil {
-			m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Память отключена")})
-		} else {
-			m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf("Память включена\nsession=%s\ndb=%s\nchromadb=%s\ntool_calls=%d\ntokens_in=%d\ntokens_out=%d",
-				m.Ag.SessionID, config.Expand(m.Cfg.Memory.DBPath), m.Cfg.Memory.ChromaDBURL,
-				m.Ag.Stats.ToolCalls, m.Ag.Stats.TokensIn, m.Ag.Stats.TokensOut)})
-		}
+		m.handleMemory(args)
 	case "/connect":
 		m.handleConnect(args)
 	case "/resume", "/continue":
@@ -702,78 +1073,29 @@ func (m *Model) handleSlash(input string) tea.Cmd {
 // handleLang switches the interface language at runtime and remembers it.
 func (m *Model) handleLang(args []string) {
 	if len(args) == 0 {
-		cur := i18n.Get()
-		var sb strings.Builder
-		sb.WriteString(i18n.S("Язык интерфейса: %s\n"))
-		for _, l := range i18n.Order {
-			mark := "  "
-			if l == cur {
-				mark = "• "
-			}
-			fmt.Fprintf(&sb, "%s%s — /lang %s\n", mark, l.Label(), l)
-		}
-		m.appendMsg(Message{Kind: MsgSys, Text: i18n.F(strings.TrimRight(sb.String(), "\n"), i18n.Get().Label())})
+		m.openLangPicker()
 		return
 	}
 	lang := i18n.Normalize(args[0])
 	if lang == "" {
-		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Язык не найден: %s. Доступны: ru, en, de.")})
+		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.F("Язык не найден: %s. Доступны: ru, en, de.", args[0])})
 		return
 	}
-	i18n.Set(lang)
-	if m.picker == nil {
-		m.textarea.Placeholder = i18n.S(inputPlaceholder)
-	}
-	m.Cfg.TUI.Lang = string(lang)
-	if err := config.Save(m.Cfg); err != nil {
-		m.appendMsg(Message{Kind: MsgWarn, Text: err.Error()})
-	}
-	// Перерисовать всё, что уже на экране, на новом языке.
-	for i := range m.messages {
-		m.messages[i].rendered = ""
-	}
-	m.refreshContent()
-	m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Язык интерфейса: %s")})
+	m.applyLang(lang)
 }
 
-// handleResume loads a finished session into the current conversation, either
-// the one named as an argument or the most recent one.
+// handleResume loads a saved session into the current conversation, either
+// via the interactive picker (no arguments) or by id / prefix.
 func (m *Model) handleResume(args []string) {
 	if m.Ag.Memory == nil {
 		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Память отключена, продолжать нечего")})
 		return
 	}
-	ctx := context.Background()
 	if len(args) == 0 {
-		sessions, err := m.Ag.Memory.SessionIDs(ctx, 8)
-		if err != nil || len(sessions) == 0 {
-			m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Нет завершённых сессий")})
-			return
-		}
-		var sb strings.Builder
-		sb.WriteString("Последние сессии (/resume <id>):\n")
-		for i, s := range sessions {
-			when := "?"
-			if !s.StartedAt.IsZero() {
-				when = s.StartedAt.Format("02.01 15:04")
-			}
-			fmt.Fprintf(&sb, "  %d. %s  %s/%s  сообщений: %d\n", i+1, s.ID, s.Backend, s.Model, s.ToolCalls)
-			_ = when
-		}
-		m.appendMsg(Message{Kind: MsgSys, Text: strings.TrimRight(sb.String(), "\n")})
+		m.openResumePicker()
 		return
 	}
-	id := args[0]
-	msgs, err := m.Ag.Memory.SessionMessages(ctx, id, 200)
-	if err != nil || len(msgs) == 0 {
-		m.appendMsg(Message{Kind: MsgError, Text: i18n.S("Сессия не найдена или пуста: ") + id})
-		return
-	}
-	if err := m.Ag.Memory.ReopenSession(ctx, id, time.Now(), m.Cfg.Backend.Type, m.Cfg.Backend.Model); err != nil {
-		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Сессия загружена, но не переоткрыта: ") + err.Error()})
-	}
-	m.Ag.SessionID = id
-	m.Restore(msgs)
+	m.resumeSession(args[0])
 }
 
 // handleConnect pairs this machine with KEYTRON Prime so the phone and the
@@ -830,14 +1152,18 @@ func (m *Model) handleSkills(args []string) {
 			return
 		}
 		if len(skills) == 0 {
-			m.appendMsg(Message{Kind: MsgSys, Text: i18n.S("Навыков пока нет.")})
+			m.openOverlay("skills", i18n.S("Навыки"), StyleMuted.Render(i18n.S("Навыков пока нет.")), nil)
 			return
 		}
 		var sb strings.Builder
 		for _, s := range skills {
-			sb.WriteString(fmt.Sprintf("• %s — %s (used: %d)  [id: %s]\n", s.Name, s.Description, s.UsedCount, s.ID[:8]))
+			short := s.ID
+			if len(short) > 8 {
+				short = short[:8]
+			}
+			sb.WriteString(fmt.Sprintf("• %s — %s (used: %d)  [id: %s]\n", s.Name, s.Description, s.UsedCount, short))
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: strings.TrimRight(sb.String(), "\n")})
+		m.openOverlay("skills", i18n.S("Навыки"), StyleMuted.Render(strings.TrimRight(sb.String(), "\n")), nil)
 		return
 	}
 	switch args[0] {
@@ -853,7 +1179,7 @@ func (m *Model) handleSkills(args []string) {
 		}
 		out := fmt.Sprintf("Name: %s\nDescription: %s\nTrigger: %s\nSolution: %s\nTools: %s\nUsed: %d",
 			s.Name, s.Description, s.Trigger, s.Solution, strings.Join(s.ToolSequence, " → "), s.UsedCount)
-		m.appendMsg(Message{Kind: MsgSys, Text: out})
+		m.openOverlay("skills", s.Name, StyleMuted.Render(out), nil)
 	case "delete":
 		if len(args) < 2 {
 			m.appendMsg(Message{Kind: MsgWarn, Text: "/skills delete <id>"})
@@ -878,7 +1204,7 @@ func (m *Model) handleSkills(args []string) {
 
 func (m *Model) handleAPI(args []string) {
 	if len(args) == 0 {
-		m.appendMsg(Message{Kind: MsgSys, Text: strings.Join([]string{
+		m.openOverlay("api", i18n.S("API-провайдеры и ключи"), StyleMuted.Render(strings.Join([]string{
 			"/api list — провайдеры, эндпоинты и где лежат ключи",
 			"/api add <provider> <api_key> [base_url] — ключ провайдера (и свой base_url)",
 			"/api key <provider> <api_key> — заменить только ключ",
@@ -890,12 +1216,12 @@ func (m *Model) handleAPI(args []string) {
 			"Ключ безопаснее вводить вне TUI: allan key set <provider> (скрытый ввод).",
 			"Ключи хранятся в " + m.secretsKind() + ", не в config.toml.",
 			"Провайдеры: " + strings.Join(knownCloudProviders(), ", ") + "; локальные: ollama, llamacpp, lmstudio.",
-		}, "\n")})
+		}, "\n")), nil)
 		return
 	}
 	switch args[0] {
 	case "list", "show":
-		m.appendMsg(Message{Kind: MsgSys, Text: m.renderProviders()})
+		m.openOverlay("api", i18n.S("API-провайдеры"), StyleMuted.Render(strings.TrimRight(m.renderProviders(), "\n")), nil)
 	case "add", "set":
 		if len(args) < 3 {
 			m.appendMsg(Message{Kind: MsgWarn, Text: "/api add <provider> <api_key> [base_url]"})
@@ -910,7 +1236,7 @@ func (m *Model) handleAPI(args []string) {
 			m.appendMsg(Message{Kind: MsgError, Text: err.Error()})
 			return
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf("Ключ для %s сохранён в %s. Выполните /api refresh или /model, чтобы обновить список моделей.", name, m.secretsKind())})
+		m.appendMsg(Message{Kind: MsgSys, Text: i18n.F("Ключ для %s сохранён в %s. Выполните /api refresh или /model, чтобы обновить список моделей.", name, m.secretsKind())})
 	case "key":
 		if len(args) < 3 {
 			m.appendMsg(Message{Kind: MsgWarn, Text: "/api key <provider> <api_key>"})
@@ -921,7 +1247,7 @@ func (m *Model) handleAPI(args []string) {
 			m.appendMsg(Message{Kind: MsgError, Text: err.Error()})
 			return
 		}
-		m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf("Ключ для %s обновлён (%s).", name, m.secretsKind())})
+		m.appendMsg(Message{Kind: MsgSys, Text: i18n.F("Ключ для %s обновлён (%s).", name, m.secretsKind())})
 	case "endpoint", "url":
 		if len(args) < 3 {
 			m.appendMsg(Message{Kind: MsgWarn, Text: "/api endpoint <name> <base_url> [openai|anthropic]"})
@@ -1112,7 +1438,7 @@ func (m *Model) hugeCatalogHint() string {
 
 func (m *Model) renderProviders() string {
 	if len(m.Cfg.Providers) == 0 {
-		return "API-провайдеры не настроены. Добавить: /api add <provider> <api_key> [base_url]\nКлючи хранятся в " + m.secretsKind()
+		return i18n.S("API-провайдеры не настроены. Добавить: /api add <provider> <api_key> [base_url]\nКлючи хранятся в ") + m.secretsKind()
 	}
 	names := make([]string, 0, len(m.Cfg.Providers))
 	for name := range m.Cfg.Providers {
@@ -1122,17 +1448,17 @@ func (m *Model) renderProviders() string {
 	var sb strings.Builder
 	for _, name := range names {
 		p := m.Cfg.Providers[name]
-		key := "нет"
+		key := i18n.S("нет")
 		if p.APIKey != "" {
-			key = "есть"
+			key = i18n.S("есть")
 		}
 		active := ""
 		if name == m.Cfg.Backend.Type {
 			active = " (active)"
 		}
-		sb.WriteString(fmt.Sprintf("%s%s: type=%s base_url=%s ключ=%s\n", name, active, p.Type, p.BaseURL, key))
+		sb.WriteString(i18n.F("%s%s: type=%s base_url=%s ключ=%s\n", name, active, p.Type, p.BaseURL, key))
 	}
-	sb.WriteString("\nКлючи хранятся в " + m.secretsKind())
+	sb.WriteString("\n" + i18n.S("Ключи хранятся в ") + m.secretsKind())
 	return sb.String()
 }
 
@@ -1179,7 +1505,7 @@ func (m *Model) switchBackendModel(provider, model string) {
 		return
 	}
 	m.Ag.Backend = next
-	m.appendMsg(Message{Kind: MsgSys, Text: fmt.Sprintf("Модель сменена: %s/%s", provider, model)})
+	m.appendMsg(Message{Kind: MsgSys, Text: i18n.F("Модель сменена: %s/%s", provider, model)})
 	m.balanceAt = time.Time{} // the next tick asks for the new model's balance
 }
 
@@ -1268,6 +1594,10 @@ func (m *Model) recalcLayout() {
 
 	headerH := lipgloss.Height(m.renderHeader())
 	inputH := lipgloss.Height(m.renderInput())
+	queueH := 0
+	if q := m.renderQueue(); q != "" {
+		queueH = lipgloss.Height(q)
+	}
 	voiceH := 0
 	if dock := m.renderVoiceDock(); dock != "" {
 		voiceH = lipgloss.Height(dock)
@@ -1275,13 +1605,15 @@ func (m *Model) recalcLayout() {
 	statusH := 1
 	popupH := 0
 	switch {
+	case m.overlay != nil:
+		popupH = lipgloss.Height(m.renderOverlay())
 	case m.picker != nil:
 		popupH = lipgloss.Height(m.renderPicker())
 	case m.popupOpen:
 		popupH = lipgloss.Height(m.renderPopup())
 	}
 	m.viewport.Width = m.width
-	m.viewport.Height = maxInt(3, m.height-headerH-inputH-voiceH-statusH-popupH)
+	m.viewport.Height = maxInt(3, m.height-headerH-inputH-queueH-voiceH-statusH-popupH)
 	m.refreshContent()
 }
 
@@ -1302,9 +1634,9 @@ func (m *Model) refreshContent() {
 		}
 		blocks = append(blocks, msg.rendered)
 	}
-	if m.thinking {
+	if m.thinking && !m.housekeeping {
 		elapsed := time.Since(m.thinkingSince).Round(time.Second)
-		blocks = append(blocks, m.spinner.View()+" "+StyleMuted.Render(fmt.Sprintf("%s… %s · %s · Esc — остановить", m.thinkingLabel, elapsed, m.Cfg.Backend.Model)))
+		blocks = append(blocks, m.spinner.View()+" "+StyleMuted.Render(i18n.F("%s… %s · %s · Esc — остановить", m.busyLabel(), elapsed, m.Cfg.Backend.Model)))
 	}
 	follow := m.viewport.AtBottom() || m.viewport.TotalLineCount() == 0
 	m.viewport.SetContent(indent(strings.Join(blocks, "\n\n"), " "))
@@ -1325,14 +1657,19 @@ func (m *Model) inputLines() int {
 
 func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
-		return "Загрузка…"
+		return i18n.S("Загрузка…")
 	}
 	parts := []string{m.renderHeader(), m.viewport.View()}
 	switch {
+	case m.overlay != nil:
+		parts = append(parts, m.renderOverlay())
 	case m.picker != nil:
 		parts = append(parts, m.renderPicker())
 	case m.popupOpen:
 		parts = append(parts, m.renderPopup())
+	}
+	if q := m.renderQueue(); q != "" {
+		parts = append(parts, q)
 	}
 	parts = append(parts, m.renderInput())
 	if dock := m.renderVoiceDock(); dock != "" {
@@ -1356,15 +1693,15 @@ func (m *Model) renderHeader() string {
 }
 
 func (m *Model) renderWelcome(width int) string {
-	keys := "нет"
+	keys := i18n.S("нет")
 	if n := m.providersWithKeys(); n > 0 {
 		keys = fmt.Sprintf("%d (%s)", n, m.secretsKind())
 	}
 	row := func(k, v string) string {
-		return StyleMuted.Render(padRight(k, 12)) + StyleText.Render(v)
+		return StyleMuted.Render(padRight(i18n.S(k), 12)) + StyleText.Render(v)
 	}
 	tip := func(cmd, text string) string {
-		return StyleKey.Render(padRight(cmd, 12)) + StyleMuted.Render(text)
+		return StyleKey.Render(padRight(cmd, 12)) + StyleMuted.Render(i18n.S(text))
 	}
 	lines := []string{
 		StyleBrand.Render(Logo),
@@ -1376,9 +1713,13 @@ func (m *Model) renderWelcome(width int) string {
 		tip("/model", "выбрать модель: ↑↓, поиск, Enter"),
 		tip("/voice", "голос и визуализатор (зажать Пробел — говорить)"),
 		tip("/api", "ключи провайдеров и свои эндпоинты"),
+		tip("/web", "поиск в интернете: /web <запрос>, движок, вкл/выкл"),
+		tip("/lang", "переключить язык (ru / en / de)"),
 		tip("/help", "все команды"),
-		tip("Tab", "дополнить команду"),
-		tip("↑ ↓", "подсказки и история ввода"),
+		tip("Ctrl+O", "развернуть/свернуть рассуждения и инструменты"),
+		tip("Ctrl+E", "выбрать конкретный блок для просмотра"),
+		tip("Enter", "пока агент работает — уточнение: он увидит его сразу"),
+		tip("Alt+Enter", "перебить агента этим сообщением"),
 		tip("Esc", "остановить агента"),
 		tip("Ctrl+C ×2", "выход"),
 	}
@@ -1408,40 +1749,46 @@ func (m *Model) renderInput() string {
 		style = StyleInput.BorderForeground(ColorYellow)
 	case m.voice != nil && m.voice.State == VoiceSpeaking:
 		style = StyleInput.BorderForeground(ColorGreen)
-	case m.thinking:
+	case m.thinking && !m.housekeeping:
 		style = StyleInputBusy
 	}
 	prompt := StyleBrand.Render("› ")
 	return style.Width(maxInt(10, m.width-2)).Render(prompt + m.textarea.View())
 }
 
-const popupMaxItems = 8
+func (m *Model) popupLimit() int {
+	if m.height <= 18 {
+		return 6
+	}
+	return minInt(12, maxInt(8, m.height/3))
+}
 
 func (m *Model) renderPopup() string {
+	limit := m.popupLimit()
 	start := 0
-	if m.popupSelected >= popupMaxItems {
-		start = m.popupSelected - popupMaxItems + 1
+	if m.popupSelected >= limit {
+		start = m.popupSelected - limit + 1
 	}
-	end := minInt(len(m.popupItems), start+popupMaxItems)
+	end := minInt(len(m.popupItems), start+limit)
 	nameW := 0
 	for _, c := range m.popupItems[start:end] {
 		nameW = maxInt(nameW, lipgloss.Width(c.Name))
 	}
 	nameW = minInt(nameW, maxInt(10, m.width/2))
 	helpW := maxInt(10, m.width-nameW-10)
-	lines := make([]string, 0, end-start+1)
+	lines := make([]string, 0, end-start+2)
 	for i := start; i < end; i++ {
 		c := m.popupItems[i]
 		name := padRight(truncate(c.Name, nameW), nameW)
-		help := truncate(c.Help, helpW)
+		help := truncate(i18n.S(c.Help), helpW)
 		if i == m.popupSelected {
-			lines = append(lines, StylePopupSelected.Render("› "+name)+"  "+StyleText.Render(help))
+			lines = append(lines, StylePopupSelected.Render("▸ "+name)+"  "+StyleText.Render(help))
 		} else {
 			lines = append(lines, StyleMuted.Render("  "+name)+"  "+StyleDim.Render(help))
 		}
 	}
-	if len(m.popupItems) > popupMaxItems {
-		lines = append(lines, StyleDim.Render(fmt.Sprintf("  %d из %d · ↑↓ выбор · Tab вставить", m.popupSelected+1, len(m.popupItems))))
+	if len(m.popupItems) > 1 {
+		lines = append(lines, StyleDim.Render(i18n.F("  %d из %d · ↑↓ выбор · Tab дополнить · Enter выполнить", m.popupSelected+1, len(m.popupItems))))
 	}
 	return StylePopup.Width(maxInt(10, m.width-2)).Render(strings.Join(lines, "\n"))
 }
@@ -1579,7 +1926,7 @@ func (m *Model) openModelPicker(provider string) {
 		m.appendMsg(Message{Kind: MsgWarn, Text: i18n.S("Модели не найдены. Добавьте ключ: /api add <provider> <api_key>") + m.hugeCatalogHint()})
 		return
 	}
-	title := "Выбор модели"
+	title := i18n.S("Выбор модели")
 	if provider != "" {
 		title += " · " + provider
 	}
@@ -1605,16 +1952,16 @@ func (m *Model) openModelPicker(provider string) {
 func (m *Model) openProviderPicker() {
 	items := []pickItem{}
 	for _, name := range m.availableProviders() {
-		detail := "локальный"
+		detail := i18n.S("локальный")
 		if p, ok := m.Cfg.Providers[name]; ok {
 			detail = p.BaseURL
 			if p.APIKey == "" && !isLocalProvider(name) {
-				detail += " · без ключа"
+				detail += i18n.S(" · без ключа")
 			}
 		}
 		items = append(items, pickItem{Label: name, Detail: detail, Current: name == m.Cfg.Backend.Type, Value: name})
 	}
-	m.openPicker(newPicker("Выбор провайдера", items, func(it pickItem) tea.Cmd {
+	m.openPicker(newPicker(i18n.S("Выбор провайдера"), items, func(it pickItem) tea.Cmd {
 		name := it.Value.(string)
 		if hugeCatalogProvider(name) {
 			m.appendMsg(Message{Kind: MsgSys, Text: m.hugeCatalogHint()})
@@ -1643,7 +1990,7 @@ var apiErrMessage = regexp.MustCompile(`"message"\s*:\s*"((?:[^"\\]|\\.)*)"`)
 // `backend ollama error 402: {"error":{"message":"..."}}` → `ollama 402: ...`.
 func humanError(text string) string {
 	if strings.Contains(text, "Client.Timeout exceeded") || strings.Contains(text, "context deadline exceeded") {
-		return i18n.S("Модель не ответила за 5 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model")
+		return i18n.S("Модель не ответила за 15 минут. Большие бесплатные модели (например, на NVIDIA) иногда стоят в очереди дольше — повтори запрос или смени модель: /model")
 	}
 	sub := apiErrMessage.FindStringSubmatch(text)
 	if sub == nil {
@@ -1671,12 +2018,21 @@ func (m *Model) Restore(msgs []memory.ConvMessage) {
 		case "user":
 			m.appendMsg(Message{Kind: MsgYou, Text: msg.Content})
 		case "assistant":
-			m.appendMsg(Message{Kind: MsgAllan, Text: msg.Content})
+			raw := strings.TrimSpace(msg.Content)
+			text := strings.TrimSpace(strings.TrimSuffix(raw, interruptedNote))
+			if text == "" && raw != interruptedNote {
+				continue // nothing to show
+			}
+			m.appendMsg(Message{Kind: MsgAllan, Text: text, Stopped: text != raw})
+		case "system":
+			if sum, ok := strings.CutPrefix(msg.Content, "[compact]\n"); ok {
+				m.appendMsg(Message{Kind: MsgCompact, Text: sum, Expanded: m.expandAll})
+			}
 		}
 	}
 	m.appendMsg(Message{
 		Kind: MsgSys,
-		Text: fmt.Sprintf("Продолжена сессия %s — %d сообщений. Всё дальше дописывается в неё же.",
+		Text: i18n.F("Продолжена сессия %s — %d сообщений. Всё дальше дописывается в неё же.",
 			m.Ag.SessionID, len(msgs)),
 	})
 	m.refreshContent()
@@ -1688,8 +2044,8 @@ func (m *Model) Notice(text string) {
 }
 
 type compactDoneMsg struct {
-	summary string
-	err     error
+	res *agent.CompactResult
+	err error
 }
 
 // startCompact summarizes the history in the background with the spinner on.
@@ -1697,18 +2053,27 @@ func (m *Model) startCompact() tea.Cmd {
 	if m.thinking {
 		return nil
 	}
+	if len(m.Ag.History) <= 2 {
+		toks := agent.EstimateHistoryTokens(m.Ag.History)
+		m.openOverlay("compact", i18n.S("Сжатие контекста (/compact)"),
+			StyleMuted.Render(i18n.F("Сейчас в истории %d сообщ. (~%s токенов).\n\nДля /compact нужно минимум 3 сообщения: последние 2 всегда сохраняются дословно, а более старые сворачиваются в сводку.",
+				len(m.Ag.History), humanTokens(toks))), nil)
+		return nil
+	}
 	m.thinking = true
+	m.userCanceled = false
 	m.thinkingSince = time.Now()
-	m.thinkingLabel = "Сжимаю историю"
+	m.thinkingLabel = i18n.S("Сжимаю историю")
 	m.turnTokens = m.Ag.Stats.TokensIn + m.Ag.Stats.TokensOut
 	m.turnModel = m.Cfg.Backend.Model
 	m.beginTurnUsage()
+	m.updateInputPlaceholder()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelRun = cancel
 	m.recalcLayout()
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
-		summary, err := m.Ag.Compact(ctx)
-		return compactDoneMsg{summary, err}
+		res, err := m.Ag.CompactDetailed(ctx)
+		return compactDoneMsg{res, err}
 	})
 }
 
@@ -1719,7 +2084,7 @@ func (m *Model) turnMeta() string {
 		parts = append(parts, time.Since(m.thinkingSince).Round(100*time.Millisecond).String())
 	}
 	if used := m.Ag.Stats.TokensIn + m.Ag.Stats.TokensOut - m.turnTokens; used > 0 {
-		parts = append(parts, humanTokens(used)+" токенов")
+		parts = append(parts, humanTokens(used)+" "+i18n.S("токенов"))
 	}
 	return strings.Join(parts, " · ")
 }
